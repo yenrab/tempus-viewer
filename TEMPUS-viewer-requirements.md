@@ -17,7 +17,8 @@ and in open items OI-12 and OI-20 to OI-25.
 Revision 2026-11-30: the owner ruled that the viewer stays a Silica application and does not become all Swift,
 because supervision trees are vital to the design (requirement 2.1). The Swift library's gossip peer is now its
 `TempusNode` module (BEES commit e3ffc7d); requirement 2.7, sections 18.3 and 18.8, and open items OI-19 and OI-23
-name it.
+name it. The owner also ruled OI-5: no connection reuse for now (requirement 5.8), and, after the OI-27 spike, what
+the window does when the root supervisor gives up (requirement 2.10).
 
 Wording: "must" is a requirement. "Should" is a strong preference that may be dropped with a reason. "The viewer" is
 the new native application, not a web browser.
@@ -85,6 +86,11 @@ the new native application, not a web browser.
    The three units the two spikes borrowed were checked against the commit of release `e53689e` and are identical.)
    The Swift host builds with the installed Swift and the installed OpenSSL (4.1.0 or later, as
    BEES's `contract/what-is-required-to-use.md` requires).
+10. When the root supervisor gives up (ruled 2026-11-30, from the OI-27 spike): Silica's `main` then returns on its
+   thread while the window stays open with nothing behind it. The host must watch for that return. When it comes, the
+   window must show a message saying that the viewer's core has stopped and cannot go on, with two choices: Restart and
+   Stop. Restart starts the app again as a new process and ends this one; it must not start the Silica runtime a second
+   time in the same process, which the spike showed leaves a process that cannot exit cleanly. Stop ends the app.
 
 ## 3. Addresses and links
 
@@ -148,8 +154,8 @@ the new native application, not a web browser.
 7. A refusal, a failed function and a timeout look the same to the client. The viewer must show one message,
    "could not be fetched", in the region that was waiting. A function that ran and wants to report a problem does so
    by returning display commands.
-8. Whether connection reuse is needed is decided after the trial in section 14. Until then the viewer must work
-   with one request per connection.
+8. One request per connection (OI-5, ruled 2026-11-30: no connection reuse for now). The viewer must work with a new
+   connection, handshake and admission for every request.
 9. The viewer must slow down by itself when it is refused, and must not exceed the limits in section 11.
 10. Request arguments are one list of byte strings (ruled 2026-11-24, OI-17), which is what a TRUST export's single
     element type allows (`args string`). The Swift `callFrame` takes whole numbers only (`args: [Int64]`) and must be
@@ -342,8 +348,9 @@ These were not ruled and must be decided before or during the build.
   network still share one allowance at the bridge (requirement 12.4), and with no cap that shared counting and the
   viewer's own slowing down are the only protection. A cap may be added if the timing trial shows the bridge's
   limits are reached by ordinary use. The bridge's limits were designed for programs, not people clicking.
-- OI-5. Whether the bridge may keep a connection open for several calls from one admitted peer. Decided after the
-  trial in section 14.4.
+- OI-5. RULED 2026-11-30: no, for now. A bridge keeps answering one call per connection (requirement 5.8). The question
+  may be reopened later; the measurements below are kept for that. Was: whether the bridge may keep a connection open for
+  several calls from one admitted peer, decided after the trial in section 14.4.
   Measured 2026-11-24 (testnet/README.md "Timing trial", testnet/results/timing-20261124.md; loopback, not a ruling): a full
   request is about 11 ms, of which connect + TLS + admission is 4.3 ms (38 percent; it is CPU); the call itself is the rest.
   The client waits 5 round trips before it can send the call (TCP 1, TLS 1, admission 3) and 1 more for the call, so on a real path
@@ -416,10 +423,17 @@ These were not ruled and must be decided before or during the build.
   refuses at 3 or more connections at once; the owner decides.
 - OI-10. RULED 2026-11-24: they live in this project (requirement 6.4).
 
-- OI-20. OPEN (found 2026-11-24 while folding in the messages rulings): real-clock tokens for nodes. BEES has no real clock for
-  a sentinel or bridge, only the fixed test clock driven by `clock` frames (messages proposal 3.10; not verified beyond that
-  document). The viewer's edge token and bridge pass are judged by other nodes' clocks, so on a real network the expiry of the
-  edge token is not judged until BEES has one. Until then the viewer can join only a test network.
+- OI-20. NARROWED 2026-11-30 (it said BEES has no real clock for nodes; it has). A BEES node built without the test unit
+  (`driven: false`) has a clock actor that reads the system clock at start and every `clock_read_ms` (BEES
+  `development-plan/tempus-design.md` sections 4 and 10, `src/tempus/bees_tempus_node.part`), so on a real network the
+  viewer's edge token and bridge pass are judged by real time. Only an externally driven test node takes its time from
+  `clock` frames. What remains is the test network: its nodes are externally driven, their clock is fixed at 1500, and
+  their tokens are valid from 1000 to 2000 or 3000 and at no real time (testnet/README.md). BEES has no real-clock fixture
+  token for a sentinel or a bridge (only token 14, an edge). So the viewer's edge token and bridge pass for the test
+  network must be valid at 1500, and the viewer's `TempusNode`, which reads the real clock, would judge the test nodes'
+  tokens expired. One of these is needed: real-clock tokens for the test network (new fixtures for a sentinel and a
+  bridge, and a change to the bridge's token 13), or a test-only clock in the viewer that must not appear in a production
+  build. Not tried.
 - OI-21. OPEN: the macOS firewall and the incoming-connection prompt, and the entitlements (App Sandbox network server
   entitlement, code signing) that a listening app needs. OM-17 says macOS asks the person to allow incoming connections; none of
   this has been tried. It needs a spike like OI-12 and OI-13, and depends on how the app is signed (OI-12).
@@ -440,6 +454,27 @@ These were not ruled and must be decided before or during the build.
 - OI-25. OPEN: changes to the test network so a node can message the viewer: an edge token for the viewer's key, a sentinel and
   edges that run the message handler, and checks of both directions (messages proposal section 5). The viewer's listener must
   be reachable from the test network's nodes on the same machine (loopback or the LAN address), which also needs OI-23.
+- OI-26. OPEN (raised 2026-11-30): whether Silica may ask for a new window or tab. The Swift host starts first: it owns the
+  main thread, SwiftUI's `WindowGroup` opens the first window, and the host starts the Silica runtime on a thread of its own
+  (requirement 2.3; the OI-13 spike, `App.swift`). Silica decides what a window shows (requirements 2.3 to 2.5). Not decided:
+  whether a Silica actor may cast a command that makes the host open a window or a tab (through host state and SwiftUI's
+  `openWindow`), or whether only the person's actions in the host do so.
+- OI-27. ANSWERED 2026-11-30 by the spike in `spikes/oi-27`: yes. The app's own root supervisor (one_for_one, 5 restarts in
+  60 s) restarted the listener and the window (division by zero) and the poller and the poster (a null write in C, a
+  guarded `:foreign_fault`) while the SwiftUI window ran; events flowed again within about 25 ms (the poller, 128 ms), a
+  sibling kept its state, and 5000 events after the restarts were all answered in order. The event already queued behind
+  the failing message is lost with the actor; events still in the C queue are not. Findings that the viewer's design must
+  take in (proposed requirements, not yet ruled):
+  - A restarted actor gets no message (Silica has no start hook). An actor that loops by messaging itself, as the event
+    poller does, needs something that restarts the loop; the spike uses a timer actor that kicks it every 300 ms.
+  - `cast_registered` and `cast_dangerous_registered` raise `actor_not_found` when no live actor holds the name (Silica
+    spec 20.3.1), as during a restart; a plain `cast` to a reference returns false instead. The failure reporter, which is
+    not supervised, must never send by name and must not send through an actor whose failure it is reporting.
+  - When the root supervisor reaches its restart cap, Silica's `main` returns and the SwiftUI window stays open with
+    nothing behind it. Starting the runtime a second time in the same process runs, but the process then aborts in the
+    runtime's exit-time report drain. RULED 2026-11-30: requirement 2.10 (a message with Restart, as a new process, and
+    Stop).
+  - The runtime frees the text a C wrapper returns, so the host returns `malloc`ed memory or a null pointer.
 
 ## 16. Dependencies on other work
 

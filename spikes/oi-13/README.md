@@ -36,6 +36,9 @@ Answer: yes. Run 2026-11-24 on macOS 26, Swift 6.3.3, Silica release compiler `s
 - The failure reporter must be registered before any actor starts (E2236). This spike borrowed the trial support units
   (`Supervisor` and `trial_wait_int64`) copied from the Silica checkout. A real app needs its own root supervisor.
 - The wrapper's C archive must exist before the Silica compile (E4034).
-- Buffers returned by the C wrapper are leaked (the spike does not free them).
-- No actor was made to fail, so supervision and restart inside the embedded process are untested.
+- Buffers returned by the C wrapper: this said they were leaked. Corrected 2026-11-30 by the OI-27 spike: the Silica
+  runtime frees a returned `text_ptr` (`silica_rt_ffi_string_out_and_free`), so the host must return `malloc`ed memory
+  or a null pointer, never a constant.
+- No actor was made to fail, so supervision and restart inside the embedded process are untested. (Tested by the OI-27
+  spike, `spikes/oi-27`.)
 - No orderly shutdown: quitting the app does not stop the Silica threads.

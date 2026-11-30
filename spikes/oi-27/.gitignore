@@ -1,0 +1,9 @@
+build/
+spike
+silica/*.sams
+silica/*.iface
+silica/silica.atoms
+silica/silica.shapes
+silica/silica.link
+silica/.stdlib/
+silica/dangerous_exposure_source/lib/

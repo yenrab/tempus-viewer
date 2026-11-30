@@ -1,0 +1,240 @@
+// OI-27 spike: supervision inside the Silica runtime embedded in a SwiftUI app.
+//
+// The app's own root supervisor (one_for_one, at most 5 restarts in 60 s) holds every actor of the OI-13 path:
+//   :dangerous_poster   FFI worker: passes a line to the Swift handler
+//   :window             plain: turns an event into a line for the host, numbering the events it has handled since it started
+//   :listener           plain: passes host events to the window
+//   :pump               plain: keeps the poller running (see below)
+//   :dangerous_poller   FFI worker: takes the next host event (waiting at most 250 ms), gives it to the listener, asks itself again
+// Actors find each other by registered name, which follows a restart (spec "Names across restarts"), so no actor
+// holds a reference that a restart would make stale.
+//
+// A restarted actor is given no message: Silica has no start hook. The poller's loop is a message it sends itself,
+// so a restarted poller would sit idle. The pump fixes that: every 300 ms it sends the poller a kick, and a poller
+// whose state is 0 (it has just started) begins its loop; one already looping ignores the kick. The pump's own loop is a
+// timer (send_after) that the poller restarts by telling the pump it is alive, so either one restarts the other.
+//
+// Crashes on purpose, for the spike: the event "crash:listener" or "crash:window" makes that actor divide by zero;
+// "crash:poller" makes the poller call a C function that writes through a null pointer (a guarded foreign fault);
+// "crash:poster" travels to the poster, which does the same.
+//
+// The failure reporter is registered before anything starts (E2236). It writes each report to stderr and also sends the
+// host one line "report <reason> <actor>" through a poster of its own; the root supervisor's own report (it gave up)
+// ends the program with status 70.
+
+module dangerous_viewer_sup;
+
+use Supervisor;
+
+impl ViewerRootSup for Supervisor;
+
+wrapper_meta "dangerous_exposure_source/host/viewer_host_wrapper.meta";
+
+foreign c_wrapper "viewer_next_event"
+fn next_event_raw() -> { tag: int64, text_ptr: uint8, text_len: uint64, error_code: int64 };
+
+foreign c_wrapper "viewer_post"
+fn post_raw(text_ptr: uint8, text_len: uint64) -> { tag: int64, text_ptr: uint8, text_len: uint64, error_code: int64 };
+
+foreign c_wrapper "viewer_fault"
+fn fault_raw() -> int64;
+
+fn digits(n: int64, acc: string) -> string {
+    case n < 10 of {
+        true -> concat(substring("0123456789", n, n + 1), acc);
+        false -> digits(n / 10, concat(substring("0123456789", n % 10, n % 10 + 1), acc))
+    }
+}
+
+fn num(n: int64) -> string {
+    case n < 0 of { true -> concat("-", digits(0 - n, "")); false -> digits(n, "") }
+}
+
+// ---- the children (one behaviour type for all: a string message and an int64 state)
+
+fn poster(msg: string, n: int64) -> (:no_reply, int64) {
+    sequence proc[external_danger]
+        _: int64 <- case contains(msg, "crash:poster") of { true -> fault_raw(); false -> 0 };
+        _: string <- post_raw(msg)
+    produces
+        pure (:no_reply, n + 1)
+    end
+}
+
+fn window(msg: string, n: int64) -> (:no_reply, int64) {
+    sequence proc[concurrency]
+        k: int64 <- case msg == "crash:window" of { true -> 1 / (n - n); false -> n + 1 };
+        _: boolean <- cast_dangerous_registered(:dangerous_poster, concat(concat("window ", num(k)), concat(" ", msg)) impl ActorMessage {})
+    produces
+        pure (:no_reply, k)
+    end
+}
+
+fn listener(msg: string, n: int64) -> (:no_reply, int64) {
+    sequence proc[concurrency]
+        k: int64 <- case msg == "crash:listener" of { true -> 1 / (n - n); false -> n + 1 };
+        _: boolean <- cast_registered(:window, msg impl ActorMessage {})
+    produces
+        pure (:no_reply, k)
+    end
+}
+
+// state 0: no timer armed (just started); 1: the timer loop runs.
+fn pump(msg: string, st: int64) -> (:no_reply, int64) {
+    case msg == "tick" of {
+        true -> {
+            sequence proc[concurrency]
+                _: boolean <- cast_dangerous_registered(:dangerous_poller, "kick" impl ActorMessage {});
+                _: timer_ref <- send_after(300, self(), "tick" impl ActorMessage {})
+            produces
+                pure (:no_reply, 1)
+            end
+        };
+        false -> case st == 0 of {
+            true -> {
+                sequence proc[concurrency]
+                    _: timer_ref <- send_after(0, self(), "tick" impl ActorMessage {})
+                produces
+                    pure (:no_reply, 1)
+                end
+            };
+            false -> (:no_reply, st)
+        }
+    }
+}
+
+// state 0: not looping (just started); 1: looping.
+// A guarded FFI call must be in the function's root sequence (E3012), so both messages share one body.
+fn poller(msg: string, st: int64) -> (:no_reply, int64) {
+    sequence proc[external_danger, concurrency]
+        go: boolean <- msg == "poll";
+        ev: string <- case go of { true -> next_event_raw(); false -> "" };
+        _: int64 <- case ev == "crash:poller" of { true -> fault_raw(); false -> 0 };
+        _: boolean <- case length_bytes(ev) > 0 of {
+            true -> cast_registered(:listener, ev impl ActorMessage {});
+            false -> true
+        };
+        _: boolean <- case go of { true -> cast_registered(:pump, "alive" impl ActorMessage {}); false -> true };
+        _: boolean <- case go or st == 0 of { true -> cast(self(), "poll" impl ActorMessage {}); false -> true }
+    produces
+        pure (:no_reply, 1)
+    end
+}
+
+// ---- the root supervisor
+
+fn init(initial_state: int64) -> (
+    { strategy: :one_for_one | :one_for_all | :rest_for_one, allowed_restart_count: int64, restarts_time_frame: int64 },
+    List[{ id: atom, agent_type: :worker | :supervisor, initial_state: int64, behavior: fn(msg: string, state: int64) -> (:no_reply, int64), restart: :permanent | :temporary | :transient, shutdown: int64, flavor: :plain | :dangerous, state_policy: state_policy }, mem(normal)]
+) {
+    sequence proc[mem(normal)]
+        flags: { strategy: :one_for_one | :one_for_all | :rest_for_one, allowed_restart_count: int64, restarts_time_frame: int64 } <- { strategy: :one_for_one, allowed_restart_count: 5, restarts_time_frame: 60 };
+        children: List[{ id: atom, agent_type: :worker | :supervisor, initial_state: int64, behavior: fn(msg: string, state: int64) -> (:no_reply, int64), restart: :permanent | :temporary | :transient, shutdown: int64, flavor: :plain | :dangerous, state_policy: state_policy }, mem(normal)] <- [
+            { id: :dangerous_poster, agent_type: :worker, initial_state: 0, behavior: poster, restart: :permanent, shutdown: 0, flavor: :dangerous, state_policy: state_policy(:keep_state_area) },
+            { id: :window, agent_type: :worker, initial_state: 0, behavior: window, restart: :permanent, shutdown: 0, flavor: :plain, state_policy: state_policy(:keep_state_area) },
+            { id: :listener, agent_type: :worker, initial_state: 0, behavior: listener, restart: :permanent, shutdown: 0, flavor: :plain, state_policy: state_policy(:keep_state_area) },
+            { id: :pump, agent_type: :worker, initial_state: 0, behavior: pump, restart: :permanent, shutdown: 0, flavor: :plain, state_policy: state_policy(:keep_state_area) },
+            { id: :dangerous_poller, agent_type: :worker, initial_state: 0, behavior: poller, restart: :permanent, shutdown: 0, flavor: :dangerous, state_policy: state_policy(:keep_state_area) }
+        ]
+    produces
+        pure (flags, children)
+    end
+}
+
+fn main() -> int64 {
+    sequence proc[concurrency, device_io]
+        _: atom <- start_reporter();
+        _: boolean <- start_report_path();
+        _: supervisor_ref <- spawn_registered_supervisor(ViewerRootSup, 0, :viewer_root_sup, stack_policy(0, :keep_last_message), state_policy(:keep_state_area));
+        _: boolean <- cast_registered(:pump, "start" impl ActorMessage {});
+        code: int64 <- wait_for_exit()
+    produces
+        pure code
+    end
+}
+
+// ---- the failure reporter
+
+fn region_dump_limit() -> int64 {
+    0
+}
+
+fn report_is_from_root_supervisor(report: string) -> boolean {
+    no_supervisor: boolean <- contains(report, "supervisor_acb:  0x0\n") or contains(report, "supervisor_acb:  (nil)\n") or contains(report, "supervisor_acb:  0x00000000\n");
+    no_supervisor and contains(report, "#0  <unknown behavior>")
+}
+
+fn reason_of(report: string) -> string {
+    case report_is_from_root_supervisor(report) of {
+        true -> "root";
+        false -> case contains(report, ":language_error") of {
+            true -> "language_error";
+            false -> case contains(report, ":foreign_fault") of { true -> "foreign_fault"; false -> "other" }
+        }
+    }
+}
+
+fn who_of(report: string) -> string {
+    case contains(report, "_poster\n") of {
+        true -> "poster";
+        false -> case contains(report, "_window\n") of {
+            true -> "window";
+            false -> case contains(report, "_listener\n") of {
+                true -> "listener";
+                false -> case contains(report, "_poller\n") of { true -> "poller"; false -> case contains(report, "_pump\n") of { true -> "pump"; false -> "?" } }
+            }
+        }
+    }
+}
+
+// The reporter is not supervised (it is registered before anything starts, E2236), so it must never fail. Its line goes
+// to the host through a relay and a poster of their own, never through the supervised poster, and only by plain cast to
+// a reference: a cast to a reference never raises (it returns false if the actor has ended), while cast_registered and
+// cast_dangerous_registered raise actor_not_found when no live actor holds the name (spec 20.3.1), which is the case
+// while the failed actor is being replaced. The reporter finds the relay through the registry, which answers
+// :not_found instead of raising.
+fn reporter(report: string, n: int64) -> (:no_reply, int64) {
+    sequence proc[concurrency, device_io]
+        _: atom <- println_stderr(report);
+        reg: actor_ref <- get_pid_registry();
+        lr: (atom, actor_ref) <- call(reg, { op: :lookup, name: :report_relay, pid: self() } impl ActorMessage {});
+        (found: atom, relay_ref: actor_ref) <- lr;
+        _: boolean <- case found == :found of {
+            true -> cast(relay_ref, concat(concat("report ", reason_of(report)), concat(" ", who_of(report))) impl ActorMessage {});
+            false -> false
+        };
+        _: boolean <- case report_is_from_root_supervisor(report) of {
+            true -> cast_exit(70);
+            false -> true
+        }
+    produces
+        pure (:no_reply, n + 1)
+    end
+}
+
+fn relay(msg: string, out: dangerous_actor_ref) -> (:no_reply, dangerous_actor_ref) {
+    sequence proc[concurrency]
+        _: boolean <- cast(out, msg impl ActorMessage {})
+    produces
+        pure (:no_reply, out)
+    end
+}
+
+fn start_reporter() -> atom {
+    sequence proc[concurrency]
+        reporter_ref: actor_ref <- spawn(0, reporter, stack_policy(0, :keep_last_message), state_policy(:keep_state_area));
+        registered: atom <- register_failure_reporter(reporter_ref)
+    produces
+        pure registered
+    end
+}
+
+// After the reporter is registered: the report path's own poster and the relay that holds it.
+fn start_report_path() -> boolean {
+    sequence proc[concurrency]
+        out: dangerous_actor_ref <- spawn_dangerous(0, poster, stack_policy(0, :keep_last_message), state_policy(:keep_state_area));
+        _: actor_ref <- spawn_registered(out, relay, :report_relay, stack_policy(0, :keep_last_message), state_policy(:keep_state_area))
+    produces
+        pure true
+    end
+}
