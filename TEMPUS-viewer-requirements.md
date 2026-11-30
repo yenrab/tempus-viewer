@@ -14,12 +14,10 @@ receives node-to-node messages in version 1, so it is no longer only a client of
 open and joins gossip as an edge. The change is in sections 1.5, 2.7, 2.8, 4, 11, 13.1, 14, 16, 17 and the new section 18,
 and in open items OI-12 and OI-20 to OI-25.
 
-Revision 2026-11-30: the owner ruled that for this version the viewer's TEMPUS node is the Swift extension, used as Swift
-only: the viewer's networking, listening and gossip are the extension's `TempusClient` and `TempusNode` modules, and no
-Silica TEMPUS code (BEES's `src/tempus` units or the Silica example client) is used for them. The change is in
-requirement 2.7, sections 18.3 and 18.8, and open items OI-11, OI-19 and OI-23. The owner also ruled that the viewer
-stays a Silica application and does not become all Swift, because supervision trees are vital to the design
-(requirement 2.1).
+Revision 2026-11-30: the owner ruled that the viewer stays a Silica application and does not become all Swift,
+because supervision trees are vital to the design (requirement 2.1). The Swift library's gossip peer is now its
+`TempusNode` module (BEES commit e3ffc7d); requirement 2.7, sections 18.3 and 18.8, and open items OI-19 and OI-23
+name it.
 
 Wording: "must" is a requirement. "Should" is a strong preference that may be dropped with a reason. "The viewer" is
 the new native application, not a web browser.
@@ -73,11 +71,6 @@ the new native application, not a web browser.
    viewer is not a client only.
    Silica actors drive it through the Swift host and the FFI workers of requirement 2.2: a request actor casts a
    request to an FFI worker, which calls the library and casts the outcome back.
-   Ruled 2026-11-30, for this version: the TEMPUS node is Swift only. Everything on the wire (dialing, TLS, admission,
-   frames, ETF, listening, gossip) is the Swift extension's code. No Silica TEMPUS code is used for it, neither BEES's
-   `src/tempus` units nor the Silica example client, and Silica code never dials or listens. Silica's part is to decide:
-   it asks for requests, starts and stops the node, and receives the node's events through the host's event queue
-   (requirement 2.4).
 8. The viewer must be built from separate responsibilities at least along these lines (names are indicative):
    network store, key store, address parsing, request sending, reply checking, render assembly, tab, history, kept
    copies, window, event listening, refresh timers, and for messages (section 18): listener, gossip membership, message
@@ -376,11 +369,9 @@ These were not ruled and must be decided before or during the build.
   not run). The viewer therefore needs the Swift library's ETF reader to decode tuples, which is a fix or extension
   made in BEES, in place. Until then the viewer can take the raw bytes from the `Outcome` and decode them itself.
   Rechecked 2026-11-30: still true on disk and at `origin/main` e3ffc7d (`ETF.swift` refuses tags 104 and 105 with
-  `bad_tag`). With the 2026-11-30 ruling (requirement 2.7) the decoding must be Swift: either the fix in BEES or the
-  stopgap decoder in the Swift host, not Silica.
+  `bad_tag`).
 - OI-11. Whether the Silica TCP carrier resolves domain names, or only the Swift host does. Requirement 3.3 puts
-  resolution in the Swift host, so this matters only if Silica code ever dials directly. Not needed for this version:
-  by the 2026-11-30 ruling (requirement 2.7) Silica code never dials.
+  resolution in the Swift host, so this matters only if Silica code ever dials directly.
 - OI-14. RULED 2026-11-24: the latest macOS version only. The build machine's SDK is macOS 26. Older versions are not
   supported, and the document need not describe their differences.
 - OI-15. Answered by reading the macOS 26 SDK's SwiftUI interface on 2026-11-24 (symbols present only; none was run
@@ -562,7 +553,7 @@ listening port, the advertised address, the per-sender rate, and the stored cap.
 - Application shell: the messages view and badge, the settings (requirement 13.1, items 5 and 6).
 - Keychain: one seed per network serves both roles (requirements 4.3 and 4.7).
 - Test passes: the test tool also signs an edge token for the viewer's key (requirement 4.9).
-- Architecture: a listener and a gossip peer in the Swift host (the Swift library's `TempusNode`, Swift only), with the message store in the host's observable state (2.3,
+- Architecture: a listener and a gossip peer in the Swift host (the Swift library's `TempusNode`), with the message store in the host's observable state (2.3,
   2.8). They must not block a window (2.6).
 
 ### 18.9 Conformance and verification
