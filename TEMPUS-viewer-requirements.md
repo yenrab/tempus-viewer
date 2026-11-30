@@ -18,7 +18,11 @@ Revision 2026-11-30: the owner ruled that the viewer stays a Silica application 
 because supervision trees are vital to the design (requirement 2.1). The Swift library's gossip peer is now its
 `TempusNode` module (BEES commit e3ffc7d); requirement 2.7, sections 18.3 and 18.8, and open items OI-19 and OI-23
 name it. The owner also ruled OI-5: no connection reuse for now (requirement 5.8), and, after the OI-27 spike, what
-the window does when the root supervisor gives up (requirement 2.10).
+the window does when the root supervisor gives up (requirement 2.10). Later the same day: OI-11 closed, OI-9 (part
+size, requirement 8.4) and OI-26 (Silica may open windows and tabs, requirement 2.5) ruled, and in section 18 the
+acknowledgement (18.2.7) and gossip only with receiving on (18.3.4); and requirements 2.11 to 2.13 (actors that continue by
+messaging themselves are restarted after a replacement; no sending by name from the reporter or unsupervised actors;
+buffers returned to Silica are malloc'ed or null).
 
 Wording: "must" is a requirement. "Should" is a strong preference that may be dropped with a reason. "The viewer" is
 the new native application, not a web browser.
@@ -62,6 +66,9 @@ the new native application, not a web browser.
    takes the next event from that queue, casts it to a supervised listener actor, and asks itself again. The host
    never waits for a reply. A failed listener must be restarted by its supervisor. (Shown by the OI-13 spike.)
 5. Drawing travels the other way. A window actor casts a command to an FFI worker, which passes it to the host.
+   Silica may also ask the host to open a new window or a new tab (OI-26, ruled 2026-11-30): it sends a command, the
+   host changes its state, and SwiftUI opens the window or tab from that state. The person's own actions in the host
+   (a menu item, a shortcut) do the same.
 6. Network work must never freeze a window.
 7. Networking, TLS 1.3 with X25519MLKEM768, Ed25519 and admission are provided by the Swift TEMPUS client library
    in `project-bees/example_tempus_clients/swift` (`TempusClient`), used as it is. It must not be copied into this
@@ -91,6 +98,18 @@ the new native application, not a web browser.
    window must show a message saying that the viewer's core has stopped and cannot go on, with two choices: Restart and
    Stop. Restart starts the app again as a new process and ends this one; it must not start the Silica runtime a second
    time in the same process, which the spike showed leaves a process that cannot exit cleanly. Stop ends the app.
+11. An actor whose work continues only through messages it sends itself, a self-cast or a `send_after` it re-arms, must
+   be restarted after a supervisor replaces it, because a replaced actor receives no first message (ruled 2026-11-30,
+   from the OI-27 spike). The method is left to the design; the spike used a timer actor (a pump) that kicks the
+   event poller every 300 ms. In the viewer this covers at least the event poller (2.4), refresh timers (section 9)
+   and the expiry warnings for passes and edge tokens.
+12. The failure reporter, and any actor without a supervisor, must not send by registered name; it holds references and
+   sends with plain `cast`, and must not send through an actor whose failure it is reporting (ruled 2026-11-30, from
+   the OI-27 spike). `cast_registered` and `cast_dangerous_registered` raise `actor_not_found` in the sender when no
+   live actor holds the name, as during a restart (Silica spec 20.3.1); a plain `cast` to a reference returns false.
+13. Every buffer the Swift host's C layer returns to Silica must be allocated with `malloc` (Silica frees it), or be a
+   null pointer with length 0 for no text; it must never be a constant or memory the host still uses (ruled
+   2026-11-30, from the OI-27 spike).
 
 ## 3. Addresses and links
 
@@ -232,7 +251,9 @@ the new native application, not a web browser.
 1. An image has a required text description.
 2. An image larger than one frame is requested in parts: a stated range of a named object, repeated until complete.
 3. A total size cap applies. Above it the viewer shows a "too large" mark instead of the image.
-4. The size of one part waits for the timing trial (section 14).
+4. One part is at most 131000 bytes by default (configurable, section 11), the largest that fits one frame with the
+   reply around it. The viewer fetches the parts of an image one or two at a time, never more, because the bridge
+   refuses a peer with 3 or more connections at once (OI-9, ruled 2026-11-30).
 
 ## 9. Timed refresh
 
@@ -377,8 +398,8 @@ These were not ruled and must be decided before or during the build.
   made in BEES, in place. Until then the viewer can take the raw bytes from the `Outcome` and decode them itself.
   Rechecked 2026-11-30: still true on disk and at `origin/main` e3ffc7d (`ETF.swift` refuses tags 104 and 105 with
   `bad_tag`).
-- OI-11. Whether the Silica TCP carrier resolves domain names, or only the Swift host does. Requirement 3.3 puts
-  resolution in the Swift host, so this matters only if Silica code ever dials directly.
+- OI-11. CLOSED 2026-11-30: not needed. It asked whether the Silica TCP carrier resolves domain names; requirement 3.3 puts
+  resolution in the Swift host, and Silica code does not dial.
 - OI-14. RULED 2026-11-24: the latest macOS version only. The build machine's SDK is macOS 26. Older versions are not
   supported, and the document need not describe their differences.
 - OI-15. Answered by reading the macOS 26 SDK's SwiftUI interface on 2026-11-24 (symbols present only; none was run
@@ -420,7 +441,7 @@ These were not ruled and must be decided before or during the build.
   Measured 2026-11-24 (testnet/README.md "Timing trial"; loopback, not a ruling): a request costs about 11 ms fixed and about
   0.1 ms per KB more; a 16 KB part takes 13.4 ms, 65 KB 18.2 ms, 131000 B 25.7 ms; the 234 KB image takes 49 ms in 2 parts. The
   measured advice is to keep 131000 bytes as the default and to fetch parts one or two at a time, because the bridge as built
-  refuses at 3 or more connections at once; the owner decides.
+  refuses at 3 or more connections at once. RULED 2026-11-30: the advice is accepted (requirement 8.4).
 - OI-10. RULED 2026-11-24: they live in this project (requirement 6.4).
 
 - OI-20. NARROWED 2026-11-30 (it said BEES has no real clock for nodes; it has). A BEES node built without the test unit
@@ -454,7 +475,7 @@ These were not ruled and must be decided before or during the build.
 - OI-25. OPEN: changes to the test network so a node can message the viewer: an edge token for the viewer's key, a sentinel and
   edges that run the message handler, and checks of both directions (messages proposal section 5). The viewer's listener must
   be reachable from the test network's nodes on the same machine (loopback or the LAN address), which also needs OI-23.
-- OI-26. OPEN (raised 2026-11-30): whether Silica may ask for a new window or tab. The Swift host starts first: it owns the
+- OI-26. RULED 2026-11-30: yes (requirement 2.5). Was: whether Silica may ask for a new window or tab. The Swift host starts first: it owns the
   main thread, SwiftUI's `WindowGroup` opens the first window, and the host starts the Silica runtime on a thread of its own
   (requirement 2.3; the OI-13 spike, `App.swift`). Silica decides what a window shows (requirements 2.3 to 2.5). Not decided:
   whether a Silica actor may cast a command that makes the host open a window or a tab (through host state and SwiftUI's
@@ -464,17 +485,15 @@ These were not ruled and must be decided before or during the build.
   guarded `:foreign_fault`) while the SwiftUI window ran; events flowed again within about 25 ms (the poller, 128 ms), a
   sibling kept its state, and 5000 events after the restarts were all answered in order. The event already queued behind
   the failing message is lost with the actor; events still in the C queue are not. Findings that the viewer's design must
-  take in (proposed requirements, not yet ruled):
-  - A restarted actor gets no message (Silica has no start hook). An actor that loops by messaging itself, as the event
-    poller does, needs something that restarts the loop; the spike uses a timer actor that kicks it every 300 ms.
-  - `cast_registered` and `cast_dangerous_registered` raise `actor_not_found` when no live actor holds the name (Silica
-    spec 20.3.1), as during a restart; a plain `cast` to a reference returns false instead. The failure reporter, which is
-    not supervised, must never send by name and must not send through an actor whose failure it is reporting.
+  take in (all ruled 2026-11-30):
+  - A restarted actor gets no message (Silica has no start hook). RULED 2026-11-30: requirement 2.11.
+  - Sending by name raises `actor_not_found` while the name is empty, as during a restart. RULED 2026-11-30:
+    requirement 2.12.
   - When the root supervisor reaches its restart cap, Silica's `main` returns and the SwiftUI window stays open with
     nothing behind it. Starting the runtime a second time in the same process runs, but the process then aborts in the
     runtime's exit-time report drain. RULED 2026-11-30: requirement 2.10 (a message with Restart, as a new process, and
     Stop).
-  - The runtime frees the text a C wrapper returns, so the host returns `malloc`ed memory or a null pointer.
+  - The runtime frees the text a C wrapper returns. RULED 2026-11-30: requirement 2.13.
 
 ## 16. Dependencies on other work
 
@@ -530,7 +549,7 @@ built, and the BEES side is not built either (OI-24).
    library's node-wide bounds apply as well (OM-8, OM-12).
 6. The viewer must check a received message against the protocol's bounds (a map of the fixed keys in name order, topic 1 to 32
    bytes, body up to 16,384 bytes, `to` equal to its own id) and refuse one that fails, by closing with no reply.
-7. The viewer replies to a message with an empty body as acknowledgement, unless the owner rules otherwise. It does
+7. The viewer replies to a message with an empty body as acknowledgement (ruled 2026-11-30). It does
    not deduplicate by library; if it shows the same message twice because of a retry, that is how it behaves (OM-6).
 8. No message is delivered while the viewer is closed. NAT and a closed firewall make the viewer unreachable, and v1 does nothing
    about that (OM-15).
@@ -544,7 +563,8 @@ built, and the BEES side is not built either (OI-24).
    The network list shows the expiry of both. The viewer must warn before the edge token expires, as for a pass (requirement 4.5).
 3. In the test network the edge token is signed for the viewer's own key by the test-only tool of requirement 4.9, with the
    test producer seed, and must not appear in a production build.
-4. The viewer joins gossip only for a network that has a sentinel in its network file (whether it also requires receiving to be on is not ruled).
+4. The viewer joins gossip only for a network that has a sentinel in its network file and has receiving on (ruled
+   2026-11-30). Turning receiving off for a network leaves that network's gossip.
    The network file's layout for a sentinel and an edge token is not yet written (OI-6, OI-22).
 
 ### 18.4 Advertised address
