@@ -89,6 +89,12 @@ do_status() {
 
 do_start() {
     mkdir -p "$run"
+    # the nodes name their certificates inside the BEES clone they were built from, by absolute path
+    root=$(cat "$here/.bees_root" 2>/dev/null || true)
+    if [ -z "$root" ] || [ ! -d "$root/trials/t5_tempus_tls/certs" ] || [ ! -d "$root/trials/n4_trust_tls/certs" ]; then
+        echo "start: the BEES clone the nodes were built from (${root:-unknown}) or its certificates are gone; run build.sh again"
+        return 1
+    fi
     for spec in $(echo "$NODES" | cut -d: -f1); do
         if alive "$spec"; then echo "start: $spec is already running (network.sh stop first)"; return 1; fi
     done

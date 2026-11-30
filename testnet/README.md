@@ -59,10 +59,14 @@ is a first draft of the conformance set (requirement 14.1).
 
 ## The first slice
 
-    SILICA_COMPILER=<release compiler> BEES_ROOT=<scratch clone of project-bees> SILICA_ROOT=<scratch clone of silica> testnet/build.sh
+    SILICA_COMPILER=<release compiler> BEES_SOURCE=../project-bees BEES_BRANCH=tempus-extension-nodes testnet/build.sh
     testnet/run_slice.sh
 
-`build.sh` clones the two public repositories where it is told, checks Silica out at the release commit
+`build.sh` copies project-bees from the checkout of branch `BEES_BRANCH` among the worktrees of `BEES_SOURCE` (the
+repository beside this one; its branch `tempus-extension-nodes` holds BEES work not yet pushed, 2026-11-30), without `.git`, into `testnet/.deps/project-bees` at the start of every build, and clones Silica into
+`testnet/.deps/silica`. Without `BEES_SOURCE` it clones project-bees there too. It puts them in `testnet/.deps/` (or where `BEES_ROOT` and `SILICA_ROOT` say; never
+under a temporary directory, because the built nodes name the certificates in the BEES clone by absolute path, and a
+cleared scratch directory left a network whose nodes could not load them, found 2026-11-30), checks Silica out at the release commit
 (`e53689ec96c92699fc996a006762d40fcc288680`) and aborts if it is anywhere else, builds the natives, the content node
 (`nodes/content`, TRUST), the bridge (`nodes/bridge`, TEMPUS + TRUST client), and `nodes/replycheck`, which runs the
 content node's own entry without a network and compares its bytes with the reference. `run_slice.sh` starts the two

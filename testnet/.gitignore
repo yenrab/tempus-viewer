@@ -38,3 +38,5 @@ nodes/bridge/bridge.role
 nodes/bridge/edge.spec
 nodes/bridge/.exports.json
 nodes/replycheck/replycheck
+# build.sh's default clones of Silica and project-bees (the built nodes name files in them by absolute path)
+.deps/
