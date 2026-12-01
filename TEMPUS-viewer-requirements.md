@@ -550,6 +550,18 @@ These were not ruled and must be decided before or during the build.
     runtime's exit-time report drain. RULED 2026-11-30: requirement 2.10 (a message with Restart, as a new process, and
     Stop).
   - The runtime frees the text a C wrapper returns. RULED 2026-11-30: requirement 2.13.
+- OI-28. FOUND 2026-12-01 (read in Silica's `compiler/design_documents/transport_serialization_design.md` 4.3 and 4.4 at the
+  release commit e53689e; not run): Silica's typed `decode((:etf), ...)` returns `(:rejected, reason)` naming the first
+  failed check and never returns partial data. An unknown command tag is `:bad_variant` (or `:unknown_atom` if the program
+  has no atom of that name; Silica never creates atoms), an unknown map key is `:unknown_field`, a missing key
+  `:missing_field`, a wrong wire type `:bad_tag`. So the core cannot check replies by decoding them into a vocabulary type:
+  the rules for unknown display commands and unknown keys (`vocabulary/v1.md` 2.3 and 4), refusing one command only (3),
+  and optional keys from authors not in Silica would all become a refused reply. The same holds for the network files'
+  unknown keys and optional keys (`network-file/v1.md` 3.4, 4). Recommended (not ruled): the core's reply checker and
+  network-file reader walk the ETF bytes structurally (`byte_at`, `byte_slice`), reading atoms as names, as BEES walks its
+  token maps (BEES `development-plan/tempus-design.md` section 4, OQ-7); typed decode stays for the host messages, where an
+  unknown tag or key is a build fault (`host-interface/v1.md` 3.4). Open: confirming the behaviour by running it, and
+  the cost of the walker.
 
 ## 16. Dependencies on other work
 
