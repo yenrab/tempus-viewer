@@ -37,6 +37,9 @@ Revision 2026-12-01 (host interface): the owner ruled that the Swift host and th
 interface, written from reasonable assumptions on the owner's instruction (HI-1 to HI-12, each open to change), is
 `host-interface/v1.md`. The change is in sections 2.4, 2.5 and 2.7, and in OI-7 and OI-19.
 
+Revision 2026-12-01 (menus): menus and keyboard shortcuts written as reasonable suggestions on the owner's instruction
+(`shell/menus-v1.md`, choices MS-1 to MS-7). The change is in section 13.1 and OI-7.
+
 Wording: "must" is a requirement. "Should" is a strong preference that may be dropped with a reason. "The viewer" is
 the new native application, not a web browser.
 
@@ -376,7 +379,8 @@ Version 1 includes, as standard Mac behaviour:
    advertised address, the rate and the stored cap (section 18.6). The settings are in the network list window or the
    application's settings window; which one is open (OI-7).
 
-The exact menus and shortcut keys are still to be written down.
+The menus, shortcut keys, page keys and context menus are in `shell/menus-v1.md` (2026-12-01, suggestions MS-1 to
+MS-7, open to change).
 
 ## 14. Verification
 
@@ -483,7 +487,8 @@ These were not ruled and must be decided before or during the build.
   and exits with 70, so macOS writes no crash report (the spike's README lists the details).
 - OI-7. RULED in part 2026-11-24: the application shell is in section 13.1. Still open: the exact menus and
   shortcut keys, and the window layout. The tests for the Swift C interface are defined in `host-interface/v1.md`
-  section 10 (2026-12-01).
+  section 10 (2026-12-01). The menus and shortcut keys are written in `shell/menus-v1.md` (2026-12-01); the window layout
+  is still open.
 - OI-8. SETTLED 2026-11-24: the scheme is `tempus` and is the only link type allowed.
 - OI-9. The total image cap of 5 MB is accepted as a configurable starting value. The size of the part waits for the
   timing trial. The test network shows that the largest
