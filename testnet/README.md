@@ -184,14 +184,17 @@ stopped, no process and no port left.
 **What these nodes are, and are not.** They are what BEES can build and run today, and no more:
 
 - **Externally driven, with BEES's test unit.** The nodes are built like the bridge and like the nodes of BEES's TEMPUS trials: the
-  test unit (`src/tempus_test`) is their clock, fixed at 1500, and no node ticks its stores on a timer. The tokens in
-  `lib/tempus_ids.silica` are valid from 1000 to 2000 or 3000, so they are valid at that clock and at no real one. A node that was built
-  without the test unit (BEES's production form, `driven: false`) reads the system clock and ticks on timers, but BEES's only token valid
-  for a real clock is token 14 (an edge, to 4000000000, made for the clients' trials); there is none for a sentinel or a bridge. Such a
-  sentinel or bridge would need new fixture tokens (the producer's key is BEES's test key), and the existing bridge's token 13 would
-  have to change too, because it runs on the test clock. This stage does not do that, so **there is no continuous gossip**: the join
-  at the start happens by itself; every later shuffle happens when a tick frame arrives (the checks send them). To make an edge a
-  long-lived node that gossips on its own, the next step is a `driven: false` build with a minted token; BEES's design allows it.
+  test unit (`src/tempus_test`) is their clock, fixed, and no node ticks its stores on a timer, so **there is no continuous gossip**:
+  the join at the start happens by itself; every later shuffle happens when a tick frame arrives (the checks send them).
+- **Tokens valid 2026 to 2046** (owner, 2026-12-01). `lib/tempus_ids.silica` is written by `nodes/tempus_ids.py`, which is BEES's
+  `tools/bees_tempus_ids.py` (imported, not changed) with real times: every token that BEES makes valid 1000..2000 or 1000..3000 is
+  valid from 2026-01-01 to 2047-01-01 (through the end of 2046), and the fixed test clock is 2026-12-01 instead of 1500. The
+  fixtures that test time keep their place relative to the clock (5 expired 100 s before it, 7 valid from 300 s after it). The
+  clients of the checks take the same times from `nodes/testnet_time.py`. So a program that reads the real clock, as the viewer's
+  `TempusNode` does, judges the nodes' tokens valid until the end of 2046 (OI-20), and the nodes judge a token valid 2026..2046 at
+  their clock. Until 2026-12-01 the tokens were BEES's own, valid 1000..2000 or 3000 at a clock of 1500 and at no real time. To make
+  a node gossip on its own, the next step is still a `driven: false` build; with these tokens it needs no new fixtures.
+  Not rebuilt or run yet with the new tokens (2026-12-01): the release compiler was not on the machine.
 - **Edges serve no calls.** In BEES's design only the bridge turns an admitted request into a TRUST call. An edge is a client role
   that also listens for shuffles; "an edge answering a call" does not exist, and `run_tempus.py` checks that it is refused.
 - **The bridge learns edges through the sentinel only** (its join) and by its own ticks; edges learn the bridge when their bridge

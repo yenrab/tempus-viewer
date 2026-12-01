@@ -15,7 +15,7 @@ LNK_NODE_TRUST := bees_trust_frame.silica bees_trust.atoms dangerous_bees_tls_na
   dangerous_bees_trust_edge.silica dangerous_bees_trust_native.silica
 _ := $(shell cd "$(LEAF_DIR)" && [ "$$(cat .gen.root 2>/dev/null)" = "$(BEES_ROOT)" ] || echo "$(BEES_ROOT)" > .gen.root)
 -include $(LEAF_DIR)/.gen.mk
-$(LEAF_DIR)/.gen.mk: $(LEAF_DIR)/.gen.root node.role $(wildcard $(LEAF_DIR)/*.role) $(T)/bees_tempus_gen.py $(SRC_T)/bees_tempus_node.silica.in $(SRC_T)/bees_tempus_node.part $(SRC_T)/bees_tempus_link.part $(BEES_ROOT)/src/shim/bees_tcp_edge.part
+$(LEAF_DIR)/.gen.mk: $(LEAF_DIR)/.gen.root $(TESTNET)/nodes/tempus_ids.py $(TESTNET)/nodes/testnet_time.py node.role $(wildcard $(LEAF_DIR)/*.role) $(T)/bees_tempus_gen.py $(SRC_T)/bees_tempus_node.silica.in $(SRC_T)/bees_tempus_node.part $(SRC_T)/bees_tempus_link.part $(BEES_ROOT)/src/shim/bees_tcp_edge.part
 	@cd "$(LEAF_DIR)" && mkdir -p lib && cd lib && \
 	for f in $(LNK_NODE_TRUST); do ln -sfn "$(BEES_ROOT)/src/trust/$$f" "$$f"; done && \
 	for f in $(filter-out bees_tempus_bridge.silica,$(LNK_TEMPUS)); do ln -sfn "$(BEES_ROOT)/src/tempus/$$f" "$$f"; done && \
@@ -24,7 +24,7 @@ $(LEAF_DIR)/.gen.mk: $(LEAF_DIR)/.gen.root node.role $(wildcard $(LEAF_DIR)/*.ro
 	for f in $(LNK_STD); do ln -sfn "$(SILICA_ROOT)/compiler/stdlib/$$f" "$$f"; done && \
 	ln -sfn "$(SILICA_ROOT)/compiler/stdlib/Carrier.silica" carrier.silica && \
 	ln -sfn "$(BEES_ROOT)/native/dangerous_exposure_source" ../dangerous_exposure_source && cd .. && \
-	python3 "$(T)/bees_tempus_ids.py" write lib/tempus_ids.silica "$(CERTS_TEMPUS)/" && \
+	BEES_ROOT="$(BEES_ROOT)" python3 "$(TESTNET)/nodes/tempus_ids.py" write lib/tempus_ids.silica "$(CERTS_TEMPUS)/" && \
 	python3 "$(T)/bees_tempus_gen.py" unit "$(SRC_T)/bees_tempus_node.silica.in" lib/bees_tempus_node.silica && \
 	for n in $(ENTRY_ROLES); do python3 "$(T)/bees_tempus_gen.py" edge dangerous_$$n dangerous_$$n.silica $(USES) --part bees_tempus_node.part $$n.role node.role || exit 1; done && \
 	echo "# written by the rule of this file in the Makefile: the generated units are current" > .gen.mk

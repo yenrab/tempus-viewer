@@ -22,7 +22,8 @@ The checks:
   groups     the three groups never mix: an edge's id is in no bridge or sentinel store, the bridge's in no edge or sentinel
              store, the sentinel's in no edge or bridge store
   roles      an edge and the sentinel do not serve calls (closed), as only a bridge does
-Exit status 0 only when nothing failed. TEST data and TEST-ONLY keys of BEES; the clock is the nodes' fixed test clock 1500."""
+Exit status 0 only when nothing failed. TEST data and TEST-ONLY keys of BEES; the clock is the nodes' fixed test clock
+(testnet_time.CLOCK, 2026-12-01) and every token is valid 2026..2046."""
 import os, re, sys, time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -37,7 +38,8 @@ import etf  # noqa: E402
 c = call_home.client_lib()
 CERTS = os.path.join(os.environ["BEES_ROOT"], "trials", "t5_tempus_tls", "certs")
 A = c.Atom
-CLOCK, SKEW = 1500, 10
+CLOCK, SKEW = call_home.tt.CLOCK, call_home.tt.SKEW
+FROM, UNTIL = call_home.tt.VALID_FROM, call_home.tt.VALID_UNTIL
 STORES = ("tempus_edge", "tempus_bridge", "tempus_sentinel")
 SHUFFLE = {"tempus_edge": 3, "tempus_bridge": 2, "tempus_sentinel": 2}   # a sample asks for 1 to the store's shuffle length
 # name -> (port, seed of its TEST-ONLY identity, type in its token)
@@ -54,15 +56,15 @@ def cert(name):
     return open(os.path.join(CERTS, name + ".pem"), "rb").read()
 
 
-def token(seed, typ, exp=3000, signer=None):
-    pub = c.fixture_identity(seed, typ, 1000, exp).pub
-    return c.make_token(signer if signer is not None else c.fixture_key(0), "k1", pub, typ, 1000, exp)
+def token(seed, typ, exp=UNTIL, signer=None):
+    pub = c.fixture_identity(seed, typ, FROM, exp).pub
+    return c.make_token(signer if signer is not None else c.fixture_key(0), "k1", pub, typ, FROM, exp)
 
 
 # the client of the checks: an edge made from seed 112, no certificate of the whitelist; and the bridge-typed one (cert x4, seed 224)
-ME = c.fixture_identity(112, "tempus_edge", 1000, 3000, addr="127.0.0.1:24439")
+ME = c.fixture_identity(112, "tempus_edge", FROM, UNTIL, addr="127.0.0.1:24439")
 ME_BRIDGE = c.Identity(bytes(range(224, 256)), token(224, "tempus_bridge"), "127.0.0.1:24439", cert_pem=cert("x4"))
-IDS = {n: c.fixture_identity(s, "tempus_edge", 1000, 3000).peer_id for n, (_p, s, _t) in NODES.items()}
+IDS = {n: c.fixture_identity(s, "tempus_edge", FROM, UNTIL).peer_id for n, (_p, s, _t) in NODES.items()}
 SHORT = {n: i[:4].hex() for n, i in IDS.items()}
 NAME_OF = {v: k for k, v in SHORT.items()}
 
@@ -126,7 +128,7 @@ def main():
         record("up", "%s says who it is: peer %s, token type %s" % (n, SHORT[n], typ), peer == SHORT[n] and out.typ == typ,
                "peer %s typ %s" % (peer, out.typ))
     # ---- admission
-    bad = {"an expired token": ME.with_token(token(112, "tempus_edge", exp=1400)),
+    bad = {"an expired token": ME.with_token(token(112, "tempus_edge", exp=CLOCK - 100)),
            "a token another producer signed": ME.with_token(token(112, "tempus_edge", signer=c.fixture_key(96)))}
     for n in NODES:
         for what, who in bad.items():
@@ -134,7 +136,7 @@ def main():
             record("admission", "%s refuses %s" % (n, what), out.what == "closed", out.line()[:100])
     # a certificate on the whitelist (x4) with an edge token, and a bridge token on a certificate that is not listed
     wl_edge = c.Identity(bytes(range(224, 256)), token(224, "tempus_edge"), "127.0.0.1:24439", cert_pem=cert("x4"))
-    not_wl_bridge = c.fixture_identity(112, "tempus_bridge", 1000, 3000, addr="127.0.0.1:24439")
+    not_wl_bridge = c.fixture_identity(112, "tempus_bridge", FROM, UNTIL, addr="127.0.0.1:24439")
     for n in ("sentinel", "edge1", "bridge"):
         out = ask(n, wl_edge, c.sample("tempus_sentinel", 1))
         record("admission", "%s refuses an edge token on a whitelisted certificate" % n, out.what == "closed", out.line()[:100])

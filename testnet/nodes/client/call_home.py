@@ -13,6 +13,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 TESTNET = os.path.abspath(os.path.join(HERE, "..", ".."))
 sys.path.insert(0, os.path.join(TESTNET, "data"))
 import etf  # noqa: E402  the testnet's own reader, independent of BEES and Silica
+sys.path.insert(0, os.path.join(TESTNET, "nodes"))
+import testnet_time as tt  # noqa: E402  token times and the nodes' fixed clock (2026-2046)
 
 
 def client_lib():
@@ -22,12 +24,12 @@ def client_lib():
     return c
 
 
-def call(addr, name="home", args=(), req_id="home1", clock=1500, skew=10, timeout=10.0):
+def call(addr, name="home", args=(), req_id="home1", clock=tt.CLOCK, skew=tt.SKEW, timeout=10.0):
     """one TRUST call through the bridge (args: byte strings); returns BEES's Outcome"""
     c = client_lib()
-    # the c3 trial's Python client: identity "other" (seed 64..95), an edge token valid 1000..3000, the verifier with the
-    # test producer's key and the trial's clock 1500 (the bridge's own test clock is the same)
-    me = c.fixture_identity(64, "tempus_edge", 1000, 3000, addr="127.0.0.1:24402")
+    # the c3 trial's Python client: identity "other" (seed 64..95), an edge token valid 2026..2046, the verifier with the
+    # test producer's key and the nodes' fixed clock (the bridge's own test clock is the same; testnet_time.py)
+    me = c.fixture_identity(64, "tempus_edge", tt.VALID_FROM, tt.VALID_UNTIL, addr="127.0.0.1:24402")
     verifier = c.Verifier(c._raw_public(c.fixture_key(0)), "k1", lambda: clock, skew)
     return c.dial(addr, me, verifier, c.call_frame(req_id, "viewer", name, [a.encode() if isinstance(a, str) else a for a in args]), timeout=timeout)
 

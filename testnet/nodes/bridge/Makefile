@@ -12,7 +12,7 @@ SRC_T := $(BEES_ROOT)/src/tempus
 USES := --use tempus_ids --use bees_tempus_store --use bees_tempus_store_actor --use bees_tempus_node --use dangerous_bees_tempus_draws --use bees_tempus_bridge --use bees_tempus_test
 _ := $(shell cd "$(LEAF_DIR)" && [ "$$(cat .gen.root 2>/dev/null)" = "$(BEES_ROOT)" ] || echo "$(BEES_ROOT)" > .gen.root)
 -include $(LEAF_DIR)/.gen.mk
-$(LEAF_DIR)/.gen.mk: $(LEAF_DIR)/.gen.root bees.config.in trust_servers.config bridge.role.in $(DATA)/gen_nodes.py $(DATA)/gen_silica.py $(DATA)/gen.py $(DATA)/vocab.py $(T)/bees_tempus_gen.py $(T)/bees_trust_gen.py $(SRC_T)/bees_tempus_node.silica.in $(SRC_T)/bees_tempus_node.part $(SRC_T)/bees_tempus_bridge.part $(SRC_T)/bees_tempus_link.part $(BEES_ROOT)/src/shim/bees_trust_node.part
+$(LEAF_DIR)/.gen.mk: $(LEAF_DIR)/.gen.root $(TESTNET)/nodes/tempus_ids.py $(TESTNET)/nodes/testnet_time.py bees.config.in trust_servers.config bridge.role.in $(DATA)/gen_nodes.py $(DATA)/gen_silica.py $(DATA)/gen.py $(DATA)/vocab.py $(T)/bees_tempus_gen.py $(T)/bees_trust_gen.py $(SRC_T)/bees_tempus_node.silica.in $(SRC_T)/bees_tempus_node.part $(SRC_T)/bees_tempus_bridge.part $(SRC_T)/bees_tempus_link.part $(BEES_ROOT)/src/shim/bees_trust_node.part
 	@cd "$(LEAF_DIR)" && $(LINKS) && $(LINKS_TEMPUS) && cd "$(LEAF_DIR)" && \
 	sed 's|@BEES_ROOT@|$(BEES_ROOT)|g' bees.config.in > bees.config && chmod 600 "$(CERTS_TRUST)"/*-key.pem && \
 	python3 "$(DATA)/gen_nodes.py" --bridge --out . && \
@@ -20,7 +20,7 @@ $(LEAF_DIR)/.gen.mk: $(LEAF_DIR)/.gen.root bees.config.in trust_servers.config b
 	python3 "$(T)/bees_trust_gen.py" mfa -o lib --config bees.config lib/bridge_fns.trust && \
 	python3 "$(T)/bees_tempus_gen.py" spec edge.spec lib/bees_tempus_spec.silica && \
 	python3 "$(T)/bees_tempus_gen.py" unit "$(SRC_T)/bees_tempus_node.silica.in" lib/bees_tempus_node.silica && \
-	python3 "$(T)/bees_tempus_ids.py" write lib/tempus_ids.silica "$(CERTS_TEMPUS)/" && \
+	BEES_ROOT="$(BEES_ROOT)" python3 "$(TESTNET)/nodes/tempus_ids.py" write lib/tempus_ids.silica "$(CERTS_TEMPUS)/" && \
 	python3 "$(T)/bees_trust_gen.py" edge dangerous_bridge trust_root.part /dev/null && \
 	python3 "$(T)/bees_tempus_gen.py" bridge dangerous_bridge dangerous_bridge.silica trust_root.part $(USES) --part bees_tempus_node.part --part bees_tempus_bridge.part bridge.role && \
 	echo "# written by the rule of this file in the Makefile: the generated units are current" > .gen.mk

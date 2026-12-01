@@ -156,8 +156,8 @@ def ref_name(name, args):
 
 # ------------------------------------------------------------------ the timed copy of BEES's dial()
 c = call_home.client_lib()
-ME = c.fixture_identity(64, "tempus_edge", 1000, 3000, addr="127.0.0.1:24402")
-VERIFIER = c.Verifier(c._raw_public(c.fixture_key(0)), "k1", lambda: 1500, 10)
+ME = c.fixture_identity(64, "tempus_edge", call_home.tt.VALID_FROM, call_home.tt.VALID_UNTIL, addr="127.0.0.1:24402")
+VERIFIER = c.Verifier(c._raw_public(c.fixture_key(0)), "k1", lambda: call_home.tt.CLOCK, call_home.tt.SKEW)
 _ctx_box = {}
 
 
@@ -573,7 +573,7 @@ def report(info, singles, base, setup, conc, screens, mark_row, reps, total, sta
           "client's threads (Python's GIL covers the framing code, not OpenSSL) and the nodes.",
           "- Whether X25519MLKEM768 was the group negotiated is not observable from Python's `ssl` (it reports no group); it is what the "
           "nodes' OpenSSL 4.x offers first, and the client's OpenSSL " + ssl.OPENSSL_VERSION.split()[1] + " is new enough to offer it, so it is expected, not proven here.",
-          "- The bridge runs BEES's test unit (fixed clock 1500) and the limits of `nodes/bridge/bridge.role.in` (`slim 5`, `size 4`, "
+          "- The bridge runs BEES's test unit (fixed clock, testnet_time.CLOCK) and the limits of `nodes/bridge/bridge.role.in` (`slim 5`, `size 4`, "
           "`rate 100000` per hour, `pin 2`, `tin 4`, `cms 4000`); refusals in section 3 show those, not production values.",
           "- The nodes are the builds of `build.sh`; this trial did not compare debug and release builds of the nodes.",
           "- A real network adds round trips, not CPU: see the README section 'Timing trial' for how many.", "",

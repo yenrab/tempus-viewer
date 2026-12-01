@@ -3,7 +3,7 @@
 // the node tells its application. Its entry's role file gives me() (the identity's number), typ() (1 edge, 3 sentinel),
 // port() and sents(). TEST network only.
 // Externally driven, like the testnet's bridge: the test unit (lib/bees_tempus_test.silica) is the clock (fixed at
-// tempus_ids@now(), 1500, inside every test token's validity) and the stores are ticked by a peer's tick frame. The node
+// tempus_ids@now(), 2026-12-01, inside every test token's validity of 2026..2046: testnet/nodes/testnet_time.py) and the stores are ticked by a peer's tick frame. The node
 // listens, joins through its sentinel at start and answers shuffles and samples by itself. Stores: capacity 4, shuffle
 // length 3 (edge) and 2 (bridge, sentinel) as in the bridge. inflight_max 4. The whitelist holds the certificates of the
 // sentinel, the bridge and x4 (the checks' bridge-typed client): a certificate on the whitelist must come with a bridge or sentinel token, so an edge's certificate is not listed (an edge is a peer that is on no list).

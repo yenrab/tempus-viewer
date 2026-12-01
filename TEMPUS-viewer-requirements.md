@@ -27,6 +27,12 @@ buffers returned to Silica are malloc'ed or null).
 Revision 2026-12-01: the owner ruled CV-1 to CV-13 and CV-17 of `proposals/command-vocabulary-v1.md`, all as recommended.
 The exact vocabulary is now `vocabulary/v1.md`. The change is in sections 3.4, 5.6, 6, 7, 8, 9, 10, 11 and 12.1.
 
+Revision 2026-12-01 (network files): the owner accepted that the bridge pass and the edge token are one BEES
+`tempus_edge` token, that the network file pins the bridges' and sentinels' certificates and names the producer key's
+`kid`, and that adding a network takes two imports (a network file, then a pass). The layouts were written from
+reasonable assumptions on the owner's instruction (NF-1 to NF-10 of `network-file/v1.md`, each open to change). The
+change is in sections 2.7, 2.11, 4, 13, 14.6, 16 and 18.3, and in OI-6, OI-20 and OI-22.
+
 Wording: "must" is a requirement. "Should" is a strong preference that may be dropped with a reason. "The viewer" is
 the new native application, not a web browser.
 
@@ -77,7 +83,7 @@ the new native application, not a web browser.
    in `project-bees/example_tempus_clients/swift` (`TempusClient`), used as it is. It must not be copied into this
    project. It is a dependency, built from its own place. Bugs found in it are fixed there, in the BEES project.
    For bridge requests the viewer is an admitted edge and needs no new kind of token and no change to admission. For
-   messages it is also a listening node (section 18): it holds an edge token in addition to its bridge pass, and the
+   messages it is also a listening node (section 18): its one pass (a `tempus_edge` token) admits it to gossip too, and the
    library's node (the `TempusNode` module: listener, gossip stores, shuffle timers and join) runs in the Swift host. The
    viewer is not a client only.
    Silica actors drive it through the Swift host and the FFI workers of requirement 2.2: a request actor casts a
@@ -105,7 +111,7 @@ the new native application, not a web browser.
    be restarted after a supervisor replaces it, because a replaced actor receives no first message (ruled 2026-11-30,
    from the OI-27 spike). The method is left to the design; the spike used a timer actor (a pump) that kicks the
    event poller every 300 ms. In the viewer this covers at least the event poller (2.4), refresh timers (section 9)
-   and the expiry warnings for passes and edge tokens.
+   and the expiry warnings for passes.
 12. The failure reporter, and any actor without a supervisor, must not send by registered name; it holds references and
    sends with plain `cast`, and must not send through an actor whose failure it is reporting (ruled 2026-11-30, from
    the OI-27 spike). `cast_registered` and `cast_dangerous_registered` raise `actor_not_found` in the sender when no
@@ -134,15 +140,19 @@ the new native application, not a web browser.
 
 1. The viewer may contact a host only for a network the person has added. A link to a host that belongs to no
    added network must produce a clear message that the network has not been added, and no connection is made.
-2. Adding a network is a step in the viewer, and the person does it by importing a file. The file is in the
-   Erlang external term format (ETF), as BEES encodes everything. It never holds a private key. It holds the network's
-   producer key, a label, one or more bridge hosts with ports, and the pass. The person supplies what the network owner publishes outside the
-   network (the producer's key, a label, and the host or hosts). The person gives the network a name.
-3. The viewer holds one Ed25519 key per network. Keys are made by the viewer. The same key serves both roles: the
-   bridge pass and the edge token of section 18 are both issued for it.
-4. Admission is by a per-person pass. The viewer shows the public half of the key for that network so the person
-   can send it to the network owner. The owner returns a pass signed for that key. The person imports it.
-   The owner also issues an edge token for the same key if the person is to join gossip and receive messages (section 18.3).
+2. Adding a network is a step in the viewer, and the person does it by importing a network file (`.tempusnet`), which
+   the network owner publishes outside the network. The file is in the Erlang external term format (ETF), as BEES
+   encodes everything, and never holds a private key. It holds the network's stable id, a label, the producer key and
+   its `kid`, one or more bridges, and optionally sentinels; each bridge and sentinel with its host, port and TEMPUS
+   certificate, which the viewer pins (BEES OQ-3). The person gives the network a name. The exact layout, the checks
+   and what an update or a key rotation does are in `network-file/v1.md` (2026-12-01).
+3. The viewer holds one Ed25519 key per network. Keys are made by the viewer, when the network file is imported. The one
+   pass issued for that key serves both roles: bridge requests and, in section 18, gossip and receiving messages.
+4. Admission is by a per-person pass: a BEES `tempus_edge` token whose `sub` is the viewer's key for that network
+   (2026-12-01; a bridge admits an edge on that token, so no second token is needed). The viewer shows the public half
+   of the key for that network, as hex text and as a key file (`.tempuskey`), so the person can send it to the network
+   owner. The owner returns a pass file (`.tempuspass`) holding the token. The person imports it, and the viewer checks
+   it against the network file before accepting it. No request is sent to a network until it has a pass.
    For now, passes are test-only: a test tool signs a pass for the viewer's own key with BEES's fixed test producer seed
    (requirement 4.9). No tool for issuing real passes is built in this phase, and the test passes must never be
    treated as real ones.
@@ -156,7 +166,7 @@ the new native application, not a web browser.
 9. Test passes (ruled 2026-11-24, replacing the earlier "fixed test key" mode). The viewer always uses the key it made
    and keeps in the Keychain, in test builds too. A pass for that key is made by a separate test-only tool, which
    signs it with BEES's fixed test producer seed, using the Swift client library's public calls (`tokenPayload` and
-   `SigningKey.sign`). The same tool signs the edge token for the viewer's key (section 18.3). The viewer therefore holds no test key and no test switch. The tool must live outside the
+   `SigningKey.sign`), and writes it as a pass file (`network-file/v1.md` section 7). The viewer therefore holds no test key and no test switch. The tool must live outside the
    viewer's build, and a production build of the viewer must not contain it or the test producer seed. A check (as in
    BEES's `production-check`) must show that.
 
@@ -339,9 +349,10 @@ configurable.
 ## 13. What the window shows
 
 1. The window always shows the name the person gave the network and the host.
-2. A details panel shows the fingerprint of the network's producer key.
+2. A details panel shows the fingerprint of the network's producer key (16 bytes of its SHA-512 in hex,
+   `network-file/v1.md` section 6).
 3. The viewer does not show which bridge answered, because the host names one bridge.
-4. Pass expiry (section 4) is visible in the network list.
+4. Pass expiry (section 4) is visible in the network list, with "needs a pass" for a network that has none yet.
 
 ### 13.1 Application shell (ruled 2026-11-24)
 
@@ -378,7 +389,7 @@ The exact menus and shortcut keys are still to be written down.
    from BEES and the Silica compiler: one bridge, several TRUST nodes and several TEMPUS nodes. The TRUST nodes
    export the functions that return commands, and one of them decides each published name's mark (requirement
    5.2). The bridge's configuration is compiled in for now, as BEES does today, so changing a token, a whitelist
-   entry or a permission means a rebuild. The network uses BEES's test-only keys and passes (requirement 4.4), and the viewer's own key is given a pass and an edge token by the test-only tool
+   entry or a permission means a rebuild. The network uses BEES's test-only keys and passes (requirement 4.4), and the viewer's own key is given a pass by the test-only tool
    (requirements 4.9 and 18.3). The
    model for it is `project-bees/trials/c3_tempus_bridge` (a TRUST node, two bridges, and clients).
 
@@ -406,9 +417,10 @@ These were not ruled and must be decided before or during the build.
   The client waits 5 round trips before it can send the call (TCP 1, TLS 1, admission 3) and 1 more for the call, so on a real path
   one call per connection costs 6 round trips against 1 with reuse (at 100 ms RTT: 600 ms against 100 ms). The measured advice is to
   allow reuse; the owner decides. The bridge as built also refuses at 3 or more connections at once.
-- OI-6. (Narrowed 2026-11-24: passes are BEES's test-only ones for now, and no issuing tool is built.) Still open:
-  the format for importing a network and a pass. RULED 2026-11-24: a file in ETF, with no private key (requirement
-  4.2). A pasteable code may be added later. The exact layout of the term is still to be written down.
+- OI-6. (Narrowed 2026-11-24: passes are BEES's test-only ones for now, and no issuing tool is built.) RULED 2026-11-24:
+  a file in ETF, with no private key (requirement 4.2). WRITTEN 2026-12-01: `network-file/v1.md`, three files (network,
+  key, pass) from assumptions NF-1 to NF-10, made on the owner's instruction and open to change. No pasteable code in
+  version 1 except the key as hex. Still open: a tool for real network owners to make pass files.
 - OI-16. RULED 2026-11-24: a command is a tagged tuple carrying one map (requirement 6.2). Found by the test network
   (`testnet/experiments/etf-commands`): a command cannot be a bare map in Silica, because a sum may hold at most one
   record variant (error E2404). Stock Erlang decodes the tagged form.
@@ -476,21 +488,27 @@ These were not ruled and must be decided before or during the build.
 - OI-20. NARROWED 2026-11-30 (it said BEES has no real clock for nodes; it has). A BEES node built without the test unit
   (`driven: false`) has a clock actor that reads the system clock at start and every `clock_read_ms` (BEES
   `development-plan/tempus-design.md` sections 4 and 10, `src/tempus/bees_tempus_node.part`), so on a real network the
-  viewer's edge token and bridge pass are judged by real time. Only an externally driven test node takes its time from
+  viewer's pass (its edge token) is judged by real time. Only an externally driven test node takes its time from
   `clock` frames. What remains is the test network: its nodes are externally driven, their clock is fixed at 1500, and
   their tokens are valid from 1000 to 2000 or 3000 and at no real time (testnet/README.md). BEES has no real-clock fixture
-  token for a sentinel or a bridge (only token 14, an edge). So the viewer's edge token and bridge pass for the test
+  token for a sentinel or a bridge (only token 14, an edge). So the viewer's pass for the test
   network must be valid at 1500, and the viewer's `TempusNode`, which reads the real clock, would judge the test nodes'
   tokens expired. One of these is needed: real-clock tokens for the test network (new fixtures for a sentinel and a
   bridge, and a change to the bridge's token 13), or a test-only clock in the viewer that must not appear in a production
-  build. Not tried.
+  build. Not tried. Since 2026-12-01 this also blocks importing a test pass: `network-file/v1.md` section 7 refuses a pass
+  whose `exp` is past by the system clock, and a pass valid at 1500 is past.
+  RULED 2026-12-01: the test network's tokens are valid for 2026 to 2046 (2026-01-01 to 2047-01-01, real times), written by
+  `testnet/nodes/tempus_ids.py` from BEES's own tool, and the nodes' fixed test clock is 2026-12-01
+  (`testnet/nodes/testnet_time.py`). The viewer's real clock judges the nodes' tokens valid, the nodes judge the viewer's
+  pass at their clock, and the viewer needs no test clock. The viewer's test pass must be valid from no later than
+  2026-12-01. Not yet rebuilt and run (the release compiler was not on the machine).
 - OI-21. OPEN: the macOS firewall and the incoming-connection prompt, and the entitlements (App Sandbox network server
   entitlement, code signing) that a listening app needs. OM-17 says macOS asks the person to allow incoming connections; none of
   this has been tried. It needs a spike like OI-12 and OI-13, and depends on how the app is signed (OI-12).
-- OI-22. OPEN: how the viewer gets an edge token in a real network. For now a test tool signs it (requirement 18.3). A real
+- OI-22. NARROWED 2026-12-01: the edge token is the pass, one `tempus_edge` token and one pass file (requirement 4.4,
+  `network-file/v1.md`). Still OPEN: how the viewer gets an edge token in a real network. For now a test tool signs it (requirement 18.3). A real
   network owner has no tool for it (the same gap as for passes, OI-6), and the form in which the person sends the key and
-  receives the token, and the token's lifetime, are not decided. Whether the edge token and the bridge pass may be one file
-  to import is not decided.
+  receives the token, and the token's lifetime, are not decided.
 - OI-23. OPEN: use of the Swift library's `TempusNode` inside the app. Since BEES commit e3ffc7d (2026-11-24) the gossip
   peer is no longer in `TempusClient`: it is the `TempusNode` class, with `start()`, `stop()`, `replaceToken`, its own
   serial dispatch queue and a thread per connection, and it reports through a `NodeEvent` callback that must return
@@ -534,7 +552,7 @@ These were not ruled and must be decided before or during the build.
   `trials/ffi_addition`), actors, supervisors, and the compiler binaries from its releases (requirement 2.9).
 - A Swift host with a C interface for the window, the controls, the Keychain, the listener and the messages, linked with
   the Swift client library.
-- Network owners who publish names with marks, publish passes outside the network, and issue edge tokens to viewers
+- Network owners who publish names with marks, publish network files outside the network, and issue passes to viewers
   that are to receive messages.
 
 ## 17. Out of scope for version 1
@@ -588,13 +606,14 @@ built, and the BEES side is not built either (OI-24).
 1. The viewer joins gossip as an edge (OM-19): it asks a sentinel, is inserted into the edge store, and other nodes learn its
    address by shuffling. It runs the join and the shuffle timers and keeps the three stores through the Swift library's
    `TempusNode` (requirement 2.7).
-2. The viewer's key needs an edge token, issued by the network owner for that key, in addition to its bridge pass. Both are held.
-   The network list shows the expiry of both. The viewer must warn before the edge token expires, as for a pass (requirement 4.5).
-3. In the test network the edge token is signed for the viewer's own key by the test-only tool of requirement 4.9, with the
+2. The viewer's pass (requirement 4.4), a `tempus_edge` token, is its edge token for gossip as well; no second token is
+   issued or held (2026-12-01).
+3. In the test network the pass is signed for the viewer's own key by the test-only tool of requirement 4.9, with the
    test producer seed, and must not appear in a production build.
 4. The viewer joins gossip only for a network that has a sentinel in its network file and has receiving on (ruled
    2026-11-30). Turning receiving off for a network leaves that network's gossip.
-   The network file's layout for a sentinel and an edge token is not yet written (OI-6, OI-22).
+   Sentinels are listed in the network file as IPv4 literals with ports and pinned certificates (`network-file/v1.md`,
+   NF-6, because the library's `Sentinel` takes an IPv4 literal).
 
 ### 18.4 Advertised address
 
@@ -636,7 +655,7 @@ listening port, the advertised address, the per-sender rate, and the stored cap.
 
 - Application shell: the messages view and badge, the settings (requirement 13.1, items 5 and 6).
 - Keychain: one seed per network serves both roles (requirements 4.3 and 4.7).
-- Test passes: the test tool also signs an edge token for the viewer's key (requirement 4.9).
+- Test passes: the one pass the test tool signs serves gossip too (requirements 4.4 and 4.9).
 - Architecture: a listener and a gossip peer in the Swift host (the Swift library's `TempusNode`), with the message store in the host's observable state (2.3,
   2.8). They must not block a window (2.6).
 
