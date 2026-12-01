@@ -13,7 +13,7 @@
    "why": "headings, runs, lists, quotation, rule, preformatted"
   },
   {
-   "bytes": 3455,
+   "bytes": 3433,
    "name": "form_and_table",
    "verdict": "accept",
    "why": "a form with three field kinds and a table"
@@ -85,13 +85,13 @@
    "why": "regions nested 33 deep (11)"
   },
   {
-   "bytes": 116,
+   "bytes": 158,
    "name": "image_without_alt",
    "verdict": "refuse_command",
    "why": "an image needs a text description (10.1)"
   },
   {
-   "bytes": 199,
+   "bytes": 198,
    "name": "field_without_label",
    "verdict": "refuse_command",
    "why": "a field needs a label (10.1)"
@@ -119,6 +119,189 @@
    "name": "pid_in_reply",
    "verdict": "refuse_reply",
    "why": "a process identifier is not data (6.1.1); bytes made by Erlang term_to_binary of {rule, #{who => Pid}}"
+  },
+  {
+   "bytes": 65,
+   "name": "version_not_first",
+   "verdict": "refuse_reply",
+   "why": "vocabulary must be the first command (5.1, CV-1)"
+  },
+  {
+   "bytes": 109,
+   "name": "unknown_key_ignored",
+   "verdict": "accept",
+   "why": "a key not defined for a command is ignored (2.3)"
+  },
+  {
+   "bytes": 101,
+   "name": "bad_utf8",
+   "verdict": "refuse_command",
+   "why": "text must be valid UTF-8 (2.4)"
+  },
+  {
+   "bytes": 84,
+   "name": "missing_key",
+   "verdict": "refuse_command",
+   "why": "a required key is missing (3, CV-9)"
+  },
+  {
+   "bytes": 93,
+   "name": "level_out_of_range",
+   "verdict": "refuse_command",
+   "why": "a heading level is 1 to 6 (5.4)"
+  },
+  {
+   "bytes": 90,
+   "name": "atom_as_text",
+   "verdict": "refuse_command",
+   "why": "an atom where text belongs (2.2)"
+  },
+  {
+   "bytes": 97,
+   "name": "unknown_run_tag",
+   "verdict": "refuse_command",
+   "why": "an unknown run tag refuses its command (5.3)"
+  },
+  {
+   "bytes": 121,
+   "name": "duplicate_region",
+   "verdict": "refuse_command",
+   "why": "the second region named a is refused (5.2)"
+  },
+  {
+   "bytes": 69,
+   "name": "remove_main",
+   "verdict": "refuse_command",
+   "why": "the root region cannot be removed (1, 5.2)"
+  },
+  {
+   "bytes": 108,
+   "name": "region_reply_outside",
+   "tied_to": "status",
+   "verdict": "refuse_reply",
+   "why": "a reply tied to status writes into main (7.2, CV-10)"
+  },
+  {
+   "bytes": 153,
+   "name": "region_reply_inside",
+   "tied_to": "status",
+   "verdict": "accept",
+   "why": "a reply tied to status writes into a region it made inside status (7.2)"
+  },
+  {
+   "bytes": 129,
+   "name": "title_in_region_reply",
+   "tied_to": "status",
+   "verdict": "refuse_command",
+   "why": "title is refused in a reply tied to a region (5.1, 7.3)"
+  },
+  {
+   "bytes": 189,
+   "name": "fallback_wrong_region",
+   "verdict": "skip_with_note",
+   "why": "a fallback command with another into is no fallback (4)"
+  },
+  {
+   "bytes": 115,
+   "name": "fallback_nested_unknown",
+   "verdict": "skip_with_note",
+   "why": "a fallback holding an unknown command is no fallback (4)"
+  },
+  {
+   "bytes": 162,
+   "name": "table_row_length",
+   "verdict": "refuse_command",
+   "why": "every row has as many cells as there are columns (5.4)"
+  },
+  {
+   "bytes": 125,
+   "name": "table_without_caption",
+   "verdict": "refuse_command",
+   "why": "a table needs a caption (5.4)"
+  },
+  {
+   "bytes": 283,
+   "name": "choice_value_not_an_option",
+   "verdict": "refuse_command",
+   "why": "a choice's value must be one of its options (5.5)"
+  },
+  {
+   "bytes": 253,
+   "name": "duplicate_field_name",
+   "verdict": "refuse_command",
+   "why": "field names are distinct within a form (5.5)"
+  },
+  {
+   "bytes": 126,
+   "name": "button_without_label",
+   "verdict": "refuse_command",
+   "why": "a button needs a label (5.5, CV-8)"
+  },
+  {
+   "bytes": 133,
+   "name": "empty_into_is_absent",
+   "verdict": "accept",
+   "why": "an empty into means none: pressing starts a new render (2.7, 5.5)"
+  },
+  {
+   "bytes": 100,
+   "name": "link_relative",
+   "verdict": "refuse_command",
+   "why": "an address is a full tempus:// address (5.6, CV-6)"
+  },
+  {
+   "bytes": 2177,
+   "name": "image_inline",
+   "verdict": "accept",
+   "why": "an image carried whole as data (6)"
+  },
+  {
+   "bytes": 2196,
+   "name": "image_data_and_source",
+   "verdict": "refuse_command",
+   "why": "an image has data or source, not both (6)"
+  },
+  {
+   "bytes": 2130,
+   "name": "image_bad_dimensions",
+   "verdict": "refuse_command",
+   "why": "width and height are 1 to 16384 (6)"
+  },
+  {
+   "bytes": 173,
+   "name": "image_too_large",
+   "verdict": "accept",
+   "why": "accepted; the image shows 'too large' and no part is fetched (6, requirement 8.3)"
+  },
+  {
+   "bytes": 166,
+   "name": "refresh_below_minimum",
+   "verdict": "accept",
+   "why": "accepted; refreshed every 5 seconds, the minimum (5.7, CV-12)"
+  },
+  {
+   "bytes": 64,
+   "name": "keep_over_maximum",
+   "verdict": "accept",
+   "why": "accepted; kept for at most 86400 seconds (5.1, CV-13)"
+  },
+  {
+   "bytes": 2327,
+   "name": "fetch_over_limit",
+   "verdict": "refuse_command",
+   "why": "the 21st automatic request of a render is refused (5.7, requirement 11)"
+  },
+  {
+   "bytes": 38,
+   "name": "improper_list",
+   "verdict": "refuse_reply",
+   "why": "a reply must be a proper list (2.1)"
+  },
+  {
+   "bytes": 100,
+   "name": "float_in_reply",
+   "verdict": "refuse_reply",
+   "why": "a float is not allowed (2.1); {heading, #{level => 1.0, ...}}"
   }
  ],
  "frame_max": 131072,
@@ -153,7 +336,7 @@
  },
  "names": {
   "clock": {
-   "bytes": 135,
+   "bytes": 103,
    "doc": "",
    "mark": "look_only",
    "pages": []
@@ -165,7 +348,7 @@
    "pages": []
   },
   "docs_commands": {
-   "bytes": 656,
+   "bytes": 632,
    "doc": "",
    "mark": "look_only",
    "pages": []
@@ -216,8 +399,8 @@
    "pages": []
   },
   "gallery": {
-   "bytes": 498,
-   "doc": "three images; the large one is above one frame and is fetched in parts by image_part",
+   "bytes": 624,
+   "doc": "three images fetched in parts by their source request, image_part (the viewer adds offset and length); the large one needs two parts",
    "mark": "look_only",
    "pages": []
   },
@@ -234,7 +417,7 @@
    "pages": []
   },
   "node": {
-   "bytes": 405,
+   "bytes": 416,
    "doc": "node detail; the button names a does-something request",
    "mark": "look_only",
    "pages": []
@@ -252,7 +435,7 @@
    "pages": []
   },
   "nodes_table": {
-   "bytes": 2944,
+   "bytes": 2923,
    "doc": "a table of forty rows",
    "mark": "look_only",
    "pages": []
@@ -264,8 +447,8 @@
    "pages": []
   },
   "samples": {
-   "bytes": 335,
-   "doc": "the frame of a 2000-row table: an empty table in a region, filled by pages of 100 rows",
+   "bytes": 219,
+   "doc": "the frame of a 2000-row table: a region filled by pages of 100 rows, each page replacing the last",
    "mark": "look_only",
    "pages": [
     "1",
@@ -291,14 +474,14 @@
    ]
   },
   "search": {
-   "bytes": 548,
+   "bytes": 547,
    "doc": "",
    "mark": "look_only",
    "pages": []
   },
   "search_results": {
    "bytes": 381,
-   "doc": "the reply to the form: the form's fields arrive as one map argument",
+   "doc": "the reply to the form: its fields arrive as a flat list of alternating names and values (OI-17)",
    "mark": "look_only",
    "pages": []
   },

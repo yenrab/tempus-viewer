@@ -94,17 +94,17 @@ def one_line(tag, m):
         return "%s list of %d items" % ("ordered" if m.get("ordered") else "bullet", len(m.get("items", [])))
     if tag == "table":
         return "table %r %d columns x %d rows" % (txt("caption")[:30], len(m.get("columns", [])), len(m.get("rows", [])))
-    if tag == "table_rows":
-        return "%d more rows into %s" % (len(m.get("rows", [])), txt("region"))
     if tag == "image":
-        return "image %s %sx%s %s bytes alt %r" % (txt("id"), m.get("width"), m.get("height"), m.get("size"), txt("alt")[:30])
+        src = m.get("source") or {}
+        return "image %s %sx%s %s bytes alt %r" % (",".join(a.decode() for a in src.get("args", [])) or "inline", m.get("width"), m.get("height"),
+                                                  m.get("size", len(m.get("data", b""))), txt("alt")[:30])
     if tag in ("fetch", "refresh"):
         r = m.get("request", {})
         return "%s %s(%s) into %s" % (tag, txt("request") if False else r.get("name", b"").decode(), ",".join(a.decode() for a in r.get("args", [])), txt("into"))
     if tag == "region":
         return "region %s in %s" % (txt("name"), txt("into"))
     if tag == "form":
-        return "form %s with %d fields" % (txt("name"), len(m.get("fields", [])))
+        return "form %r with %d fields" % (txt("label"), len(m.get("fields", [])))
     if tag == "button":
         return "button %r" % txt("label")
     return tag

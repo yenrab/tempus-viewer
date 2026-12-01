@@ -3,9 +3,9 @@
   python3 gen.py            writes out/replies/*.etf (+ .txt), out/images/*.png, out/cases/*.etf, out/index.json
   python3 gen.py --check    regenerates in memory and compares with out/ (a test that nothing drifted)
 
-Everything here is TEST data about an invented network. The vocabulary is provisional (vocab.py)."""
+Everything here is TEST data about an invented network. The vocabulary is version 1 (vocabulary/v1.md; vocab.py builds it)."""
 import json, os, random, struct, sys, zlib
-from etf import Atom as A, enc, dec, show
+from etf import Atom as A, enc, dec, show, _enc
 import vocab as v
 
 SEED = 481
@@ -88,7 +88,7 @@ publish("nodes", "look_only", [
 ], "a frame of two regions, each filled by its own request")
 publish("nodes_summary", "look_only", [
     v.listing("summary", [f"{s}: {sum(1 for n in NODES if n['status'] == s)}" for s in ("up", "degraded", "down")])])
-publish("nodes_table", "look_only", [v.clear("table"), table_of_nodes("table", NODES),
+publish("nodes_table", "look_only", [table_of_nodes("table", NODES),
     v.button("table", "Open the first node", "node", NODES[0]["id"])], "a table of forty rows")
 
 publish("node", "look_only", [
@@ -137,37 +137,45 @@ publish("docs_commands", "look_only", [v.heading("main", 1, "Commands"), v.parag
 
 publish("search", "look_only", [
     v.heading("main", 1, "Search"),
-    v.form("main", "q", [v.field_text("q", "Words to look for"),
+    v.form("main", [v.field_text("q", "Words to look for"),
                           v.field_choice("scope", "Where", [("nodes", "Nodes"), ("events", "Events"), ("all", "Everything")], "all"),
                           v.field_tick("exact", "Whole words only")], "Search", "search_results")])
 publish("search_results", "look_only", [
     v.heading("main", 2, "Results"),
     v.table("main", "Matches", ["kind", "id", "text"], [["node", n["id"], n["name"]] for n in NODES[:5]])],
-    "the reply to the form: the form's fields arrive as one map argument")
+    "the reply to the form: its fields arrive as a flat list of alternating names and values (OI-17)")
 
 publish("gallery", "look_only", [
     v.heading("main", 1, "Gallery"),
-    *[v.image("main", k, alt, w, h, len(b)) for k, (w, h, alt, b) in IMAGES.items()],
-], "three images; the large one is above one frame and is fetched in parts by image_part")
+    *[v.image("main", alt, w, h, v.request("image_part", k), len(b)) for k, (w, h, alt, b) in IMAGES.items()],
+], "three images fetched in parts by their source request, image_part (the viewer adds offset and length); the large one needs two parts")
 
 publish("samples", "look_only", [
     v.heading("main", 1, "Samples"), v.region("main", "rows"),
-    v.table("rows", "Samples", ["#", "name", "value", "delta", "time"], []),
-    v.fetch("rows", "samples", "1")], "the frame of a 2000-row table: an empty table in a region, filled by pages of 100 rows")
-REPLIES["samples"]["pages"] = {str(p): [v.vocabulary(), v.table_rows("rows", SAMPLES[(p - 1) * 100:p * 100])] for p in range(1, 21)}
+    v.fetch("rows", "samples", "1")], "the frame of a 2000-row table: a region filled by pages of 100 rows, each page replacing the last")
+def sample_page(p, size=100):
+    last = len(SAMPLES) // size
+    cmds = [v.vocabulary(), v.table("rows", f"Samples, page {p} of {last}", ["#", "name", "value", "delta", "time"],
+                                    SAMPLES[(p - 1) * size:p * size])]
+    if p > 1: cmds.append(v.button("rows", "Previous page", "samples", str(p - 1), target="rows"))
+    if p < last: cmds.append(v.button("rows", "Next page", "samples", str(p + 1), target="rows"))
+    return cmds
+REPLIES["samples"]["pages"] = {str(p): sample_page(p) for p in range(1, 21)}
 
 publish("live", "look_only", [
     v.heading("main", 1, "Live clock"), v.region("main", "clock"), v.fetch("clock", "clock", "0"),
     v.refresh("clock", 5, "clock", "1")], "a region refreshed every 5 seconds by a request")
-publish("clock", "look_only", [v.clear("clock"), v.paragraph("clock", "tick 0")])
+publish("clock", "look_only", [v.paragraph("clock", "tick 0")])
 publish("fail", "look_only", [], "the function fails: the viewer sees only 'could not be fetched'")
 publish("empty", "look_only", [], "a valid reply with no commands")
 publish("slow", "look_only", [v.paragraph("main", "Answered after a delay.")], "a node that answers after a delay")
 
 # ---- reference replies with a verdict, valid and invalid (the conformance set, first draft) ------------------------
+# Verdicts and rule numbers are those of vocabulary/v1.md (sections 2 to 7); "10.1" and the like are requirement numbers.
+# `tied_to`: the case is a reply tied to that region, which exists inside main before the reply (vocabulary/v1.md section 7).
 CASES = []
-def case(name, term, verdict, why, raw=None):
-    CASES.append({"name": name, "verdict": verdict, "why": why, "term": term, "raw": raw})
+def case(name, term, verdict, why, raw=None, tied_to=None):
+    CASES.append({"name": name, "verdict": verdict, "why": why, "term": term, "raw": raw, "tied_to": tied_to})
 okc = [v.vocabulary()]
 case("minimal", okc, "accept", "a reply that only states its version")
 case("every_display_command", REPLIES["docs_intro"]["commands"], "accept", "headings, runs, lists, quotation, rule, preformatted")
@@ -190,13 +198,68 @@ case("no_version", [v.rule("main")], "refuse_reply", "a reply must state its voc
 case("text_too_long", okc + [v.paragraph("main", "x" * (LIMITS["text"] + 1))], "refuse_reply", "text over 64 KB (11)")
 case("too_many_commands", okc + [v.rule("main")] * LIMITS["commands"], "refuse_reply", "2001 commands (11)")
 case("too_deep", okc + nest(LIMITS["depth"] + 1), "refuse_reply", "regions nested 33 deep (11)")
-case("image_without_alt", okc + [v.image("main", "icon", "", 32, 32, 100)], "refuse_command", "an image needs a text description (10.1)")
-case("field_without_label", okc + [v.form("main", "q", [v.field_text("q", "")], "Go", "search_results")], "refuse_command", "a field needs a label (10.1)")
+case("image_without_alt", okc + [v.image("main", "", 32, 32, v.request("image_part", "icon"), 100)], "refuse_command", "an image needs a text description (10.1)")
+case("field_without_label", okc + [v.form("main", [v.field_text("q", "")], "Go", "search_results")], "refuse_command", "a field needs a label (10.1)")
 case("link_not_tempus", okc + [v.block_link("main", "elsewhere", "https://example.com/")], "refuse_command", "only tempus:// links exist (3.1)")
 case("not_a_list", {"a": 1}, "refuse_reply", "a reply is a list of commands", None)
 case("untagged_command", okc + [b"heading"], "refuse_reply", "a command is a tagged tuple carrying a map")
 case("pid_in_reply", None, "refuse_reply", "a process identifier is not data (6.1.1); bytes made by Erlang term_to_binary of {rule, #{who => Pid}}",
      raw=bytes.fromhex("836c000000026802770a766f636162756c6172797400000001770776657273696f6e61016802770472756c6574000000027704696e746f6d000000046d61696e770377686f58770d6e6f6e6f6465406e6f686f73740000000500000000000000006a"))
+
+# cases added with vocabulary v1 (ruled 2026-12-01)
+def raw_list(elems, tail):
+    """the bytes of a list whose elements are encoded from `elems`, ending in the raw bytes `tail` (b"j" is a proper list)"""
+    return b"\x83l" + struct.pack(">I", len(elems)) + b"".join(_enc(e) for e in elems) + tail
+H = lambda **m: (A("heading"), {"into": "main", "level": 1, "text": "Title", **m})
+def without(c, key): return (c[0], {k: x for k, x in c[1].items() if k != key})
+ICON = IMAGES["icon"][3]
+case("version_not_first", [v.rule("main"), v.vocabulary()], "refuse_reply", "vocabulary must be the first command (5.1, CV-1)")
+case("unknown_key_ignored", okc + [H(colour="red")], "accept", "a key not defined for a command is ignored (2.3)")
+case("bad_utf8", okc + [v.paragraph("main", v.plain(b"ok \xff\xfe"))], "refuse_command", "text must be valid UTF-8 (2.4)")
+case("missing_key", okc + [without(H(), "level")], "refuse_command", "a required key is missing (3, CV-9)")
+case("level_out_of_range", okc + [H(level=7)], "refuse_command", "a heading level is 1 to 6 (5.4)")
+case("atom_as_text", okc + [H(text=A("hello"))], "refuse_command", "an atom where text belongs (2.2)")
+case("unknown_run_tag", okc + [v.paragraph("main", (A("blink"), "x"))], "refuse_command", "an unknown run tag refuses its command (5.3)")
+case("duplicate_region", okc + [v.region("main", "a"), v.region("main", "a")], "refuse_command", "the second region named a is refused (5.2)")
+case("remove_main", okc + [v.remove("main")], "refuse_command", "the root region cannot be removed (1, 5.2)")
+case("region_reply_outside", okc + [v.paragraph("main", "out of place")], "refuse_reply",
+     "a reply tied to status writes into main (7.2, CV-10)", tied_to="status")
+case("region_reply_inside", okc + [v.region("status", "inner"), v.paragraph("inner", "in place")], "accept",
+     "a reply tied to status writes into a region it made inside status (7.2)", tied_to="status")
+case("title_in_region_reply", okc + [v.title("No"), v.paragraph("status", "fine")], "refuse_command",
+     "title is refused in a reply tied to a region (5.1, 7.3)", tied_to="status")
+case("fallback_wrong_region", okc + [v.region("main", "side"), (A("chart3d"), {"into": "main", "fallback": [v.paragraph("side", "x")]})],
+     "skip_with_note", "a fallback command with another into is no fallback (4)")
+case("fallback_nested_unknown", okc + [(A("chart3d"), {"into": "main", "fallback": [(A("chart2d"), {"into": "main"})]})],
+     "skip_with_note", "a fallback holding an unknown command is no fallback (4)")
+case("table_row_length", okc + [v.table("main", "T", ["a", "b"], [["1", "2"], ["1", "2", "3"]])], "refuse_command",
+     "every row has as many cells as there are columns (5.4)")
+case("table_without_caption", okc + [v.table("main", "", ["a"], [["1"]])], "refuse_command", "a table needs a caption (5.4)")
+case("choice_value_not_an_option", okc + [v.form("main", [v.field_choice("s", "Where", [("a", "A"), ("b", "B")], "c")], "Go", "search_results")],
+     "refuse_command", "a choice's value must be one of its options (5.5)")
+case("duplicate_field_name", okc + [v.form("main", [v.field_text("q", "One"), v.field_text("q", "Two")], "Go", "search_results")],
+     "refuse_command", "field names are distinct within a form (5.5)")
+case("button_without_label", okc + [v.button("main", "", "home")], "refuse_command", "a button needs a label (5.5, CV-8)")
+case("empty_into_is_absent", okc + [v.button("main", "Go home", "home", target="")], "accept",
+     "an empty into means none: pressing starts a new render (2.7, 5.5)")
+case("link_relative", okc + [v.block_link("main", "home", "/home")], "refuse_command", "an address is a full tempus:// address (5.6, CV-6)")
+case("image_inline", okc + [v.image_data("main", IMAGES["icon"][2], 32, 32, ICON)], "accept", "an image carried whole as data (6)")
+case("image_data_and_source", okc + [(A("image"), {**v.image_data("main", "an icon", 32, 32, ICON)[1],
+                                                  "source": v.request("image_part", "icon"), "size": len(ICON)})],
+     "refuse_command", "an image has data or source, not both (6)")
+case("image_bad_dimensions", okc + [v.image_data("main", "an icon", 0, 32, ICON)], "refuse_command", "width and height are 1 to 16384 (6)")
+case("image_too_large", okc + [v.image("main", "a huge image", 100, 100, v.request("image_part", "huge"), 5 * 1024 * 1024 + 1)], "accept",
+     "accepted; the image shows 'too large' and no part is fetched (6, requirement 8.3)")
+case("refresh_below_minimum", okc + [v.region("main", "c"), v.refresh("c", 1, "clock", "1")], "accept",
+     "accepted; refreshed every 5 seconds, the minimum (5.7, CV-12)")
+case("keep_over_maximum", okc + [v.keep(100000)], "accept", "accepted; kept for at most 86400 seconds (5.1, CV-13)")
+case("fetch_over_limit", okc + [v.region("main", f"r{i}") for i in range(21)] + [v.fetch(f"r{i}", "status") for i in range(21)],
+     "refuse_command", "the 21st automatic request of a render is refused (5.7, requirement 11)")
+case("improper_list", None, "refuse_reply", "a reply must be a proper list (2.1)", raw=raw_list([v.vocabulary()], bytes([97, 0])))
+FLOAT_HEADING = (b"h\x02" + _enc(A("heading")) + b"t" + struct.pack(">I", 3) + _enc(A("into")) + _enc("main") +
+                 _enc(A("level")) + b"F" + struct.pack(">d", 1.0) + _enc(A("text")) + _enc("Title"))   # NEW_FLOAT_EXT for level
+case("float_in_reply", None, "refuse_reply", "a float is not allowed (2.1); {heading, #{level => 1.0, ...}}",
+     raw=b"\x83l" + struct.pack(">I", 2) + _enc(v.vocabulary()) + FLOAT_HEADING + b"j")
 
 # ---- write -------------------------------------------------------------------------------------------------------
 def build():
@@ -217,7 +280,8 @@ def build():
     for c in CASES:
         b = c["raw"] if c["raw"] is not None else enc(c["term"])
         files[f"cases/{c['name']}.etf"] = b
-        index["cases"].append({"name": c["name"], "verdict": c["verdict"], "why": c["why"], "bytes": len(b)})
+        index["cases"].append({"name": c["name"], "verdict": c["verdict"], "why": c["why"], "bytes": len(b),
+                               **({"tied_to": c["tied_to"]} if c["tied_to"] else {})})
     for k, (w, h, alt, b) in IMAGES.items():
         files[f"images/{k}.png"] = b
         index["images"][k] = {"width": w, "height": h, "alt": alt, "bytes": len(b), "parts_of_frame": -(-len(b) // FRAME_MAX)}

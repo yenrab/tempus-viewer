@@ -37,17 +37,24 @@ stops it (see Stage 3).
 | `restart_node` | the one `does_something` name; the rest are `look_only` |
 | `fail`, `empty`, `slow` | a failing function, a reply with no commands, a late reply |
 
-`out/cases/` holds 20 reference replies with the verdict a viewer must reach (accept, use the fallback, skip with a
+`out/cases/` holds 50 reference replies with the verdict a viewer must reach (accept, use the fallback, skip with a
 note, refuse the command, refuse the whole reply): the limits at their exact values and one over, an unknown action
 and an unknown display command, a newer version, a missing version, an image with no description, a field with no
-label, a link that is not `tempus://`, a reply that is not a list, an untagged command, and a process identifier. This
-is a first draft of the conformance set (requirement 14.1).
+label, a link that is not `tempus://`, a reply that is not a list, an untagged command, and a process identifier; and,
+since vocabulary v1 was ruled (2026-12-01, `vocabulary/v1.md`), 30 more for its rules: data rules (floats, improper
+lists, atoms as text, invalid UTF-8, unknown keys), replies tied to a region (`tied_to` in `out/index.json`), fallbacks,
+tables, forms, images, refresh, keep and the automatic request limit. This is the conformance set of requirement 14.1.
+
+Since vocabulary v1 the replies changed (`samples` pages replace the region with buttons to the next and previous page;
+images name their source request; replies tied to a region no longer clear it themselves). The nodes generate from the
+new data (`gen_nodes.py`), but they have not been rebuilt and `run_all.sh` has not been run since (2026-12-01): the
+release compiler was not on the machine.
 
 ## Findings that shaped the data
 
 1. **A command cannot be a bare map in Silica.** A sum may hold at most one record variant (spec, wire rules; error
    E2404), so a mixed list of commands cannot be a list of maps. A tagged tuple carrying one map works: `{heading,
-   #{into => ..., level => 1, text => ...}}`. The vocabulary here (`vocab.py`) uses that form, provisionally. This
+   #{into => ..., level => 1, text => ...}}`. The vocabulary (`vocabulary/v1.md`, built by `vocab.py`) uses that form. This
    changed the form that BQ-2 recommended; the owner ruled for the tagged tuple on 2026-11-24 (OI-16).
 2. **Request arguments are one element type.** A TRUST export declares `args <ElemType>`, a list of one type. The
    owner ruled on 2026-11-24 that every argument is a byte string, a number or true/false written as text and a form sent

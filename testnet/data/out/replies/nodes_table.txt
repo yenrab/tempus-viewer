@@ -1,6 +1,5 @@
 [
   {vocabulary, #{version => 1}},
-  {clear, #{region => <<"table">>}},
   {table, #{into => <<"table">>, caption => <<"Nodes">>, columns => [<<"id">>, <<"name">>, <<"role">>, <<"status">>, <<"load %">>, <<"uptime h">>], rows => [
     [<<"n01">>, <<"bridge-01">>, <<"bridge">>, <<"up">>, <<"62">>, <<"3481">>],
     [<<"n02">>, <<"trust-02">>, <<"trust">>, <<"up">>, <<"61">>, <<"2525">>],
@@ -43,5 +42,5 @@
     [<<"n39">>, <<"sentinel-39">>, <<"tempus_sentinel">>, <<"degraded">>, <<"23">>, <<"2544">>],
     [<<"n40">>, <<"edge-40">>, <<"tempus_edge">>, <<"degraded">>, <<"45">>, <<"4223">>]
   ]}},
-  {button, #{into => <<"table">>, label => <<"Open the first node">>, request => #{name => <<"node">>, args => [<<"n01">>]}}}
+  {button, #{into => <<"table">>, label => <<"Open the first node">>, request => #{name => <<"node">>, args => [<<"n01">>], into => <<"">>}}}
 ]

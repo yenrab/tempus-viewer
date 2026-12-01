@@ -48,7 +48,7 @@ def reply(name, page=None):
 
 def pages_of(name):
     """page text -> commands: events.N and samples.N for N = 1..20 (page 1 of events equals events itself; samples is a frame with no
-    arguments and its pages are all table_rows replies)"""
+    arguments and its pages each replace the region rows with one page of the table)"""
     pg = gen.REPLIES[name]["pages"]
     return {str(p): pg[str(p)] for p in range(1, 21)}
 

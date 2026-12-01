@@ -2,6 +2,5 @@
   {vocabulary, #{version => 1}},
   {heading, #{into => <<"main">>, level => 1, text => <<"Samples">>}},
   {region, #{into => <<"main">>, name => <<"rows">>}},
-  {table, #{into => <<"rows">>, caption => <<"Samples">>, columns => [<<"#">>, <<"name">>, <<"value">>, <<"delta">>, <<"time">>], rows => []}},
   {fetch, #{into => <<"rows">>, request => #{name => <<"samples">>, args => [<<"1">>]}}}
 ]

@@ -7,5 +7,5 @@
     [<<"status">>, <<"up">>],
     [<<"port">>, <<"24001">>]
   ]}},
-  {button, #{into => <<"main">>, label => <<"Restart this node">>, request => #{name => <<"restart_node">>, args => [<<"n01">>]}}}
+  {button, #{into => <<"main">>, label => <<"Restart this node">>, request => #{name => <<"restart_node">>, args => [<<"n01">>], into => <<"">>}}}
 ]

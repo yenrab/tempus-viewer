@@ -4,7 +4,6 @@
   {paragraph, #{into => <<"main">>, runs => [{plain, <<"Every command in vocabulary v0:">>}]}},
   {list, #{into => <<"main">>, ordered => false, items => [
     [{code, <<"button">>}],
-    [{code, <<"clear">>}],
     [{code, <<"fetch">>}],
     [{code, <<"heading">>}],
     [{code, <<"keep">>}],

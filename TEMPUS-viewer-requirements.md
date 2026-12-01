@@ -24,6 +24,9 @@ acknowledgement (18.2.7) and gossip only with receiving on (18.3.4); and require
 messaging themselves are restarted after a replacement; no sending by name from the reporter or unsupervised actors;
 buffers returned to Silica are malloc'ed or null).
 
+Revision 2026-12-01: the owner ruled CV-1 to CV-13 and CV-17 of `proposals/command-vocabulary-v1.md`, all as recommended.
+The exact vocabulary is now `vocabulary/v1.md`. The change is in sections 3.4, 5.6, 6, 7, 8, 9, 10, 11 and 12.1.
+
 Wording: "must" is a requirement. "Should" is a strong preference that may be dropped with a reason. "The viewer" is
 the new native application, not a web browser.
 
@@ -120,7 +123,8 @@ the new native application, not a web browser.
    connects to that host and port, resolving a domain name in the Swift host (the library uses `getaddrinfo`). There
    is no discovery of other bridges in version 1.
 4. `name` is a name that the network owner published. The application maps it to a function. Raw module and
-   function names must not be accepted in an address.
+   function names must not be accepted in an address. A name is 1 to 64 bytes of `a-z`, `0-9` and `_` (ruled
+   2026-12-01, CV-17).
 5. Arguments are byte strings (text) only (ruled 2026-11-24, OI-17). A whole number or true/false is written as text, so an address can be copied, sent and
    bookmarked.
 6. An address names only the first request of a render. Later requests come from commands and need no text form.
@@ -167,8 +171,8 @@ the new native application, not a web browser.
    viewer, for example by pressing a button.
 4. Only look-only requests may be sent automatically, refreshed on a timer, or kept for reuse.
 5. A command may name requests only on its own network.
-6. A form sends its fields as one flat list of byte strings: each field's name, then its value, in the order of the
-   form (a tick box is `true` or `false` as text, a number is its digits). The function must treat them as
+6. A form sends its fields as one flat list of byte strings: the submit request's own arguments, then each field's
+   name and value, in the order of the form (a tick box is `true` or `false` as text, a number is its digits). The function must treat them as
    untrusted input.
 7. A refusal, a failed function and a timeout look the same to the client. The viewer must show one message,
    "could not be fetched", in the region that was waiting. A function that ran and wants to report a problem does so
@@ -197,23 +201,31 @@ the new native application, not a web browser.
 3. Names of commands and keys come from a fixed list with a version number, known to the viewer and to every
    program that builds or checks a reply. Everything an author supplies (text, region names, field names, addresses)
    is a byte string.
-4. A reply states the vocabulary version it uses. The vocabulary, its version and the conformance set (section 14.1)
-   live in this project. Servers that build replies take them from here.
+4. A reply states the vocabulary version it uses, as its first command (ruled 2026-12-01, CV-1). The vocabulary, its
+   version and the conformance set (section 14.1) live in this project. Servers that build replies take them from
+   here. Version 1 is defined exactly, tag by tag and key by key, in `vocabulary/v1.md` (ruled 2026-12-01); where
+   this section and that document differ, that document holds.
 5. Version 1 commands, as three levels, all required:
    - Level 1, text and action:
-     - regions: make a named region inside another, clear, remove, replace the content of a region;
+     - regions: make a named region inside another, clear, remove, replace the content of a region (by a reply tied
+       to the region, section 7; there is no separate replace command);
      - content: heading, paragraph, list and list item, quotation, preformatted text, a rule;
      - inline text: plain, emphasis, strong emphasis, code, link;
      - things the person acts on: link (go to an address), button (send a request), form with text fields, choice
-       fields and tick boxes, and a submit action;
+       fields and tick boxes, and a submit action. The request of a button or form may name a region for its reply;
+       without one the reply starts a new render (ruled 2026-12-01, CV-5);
      - about the render: set the title, state the language, state the vocabulary version, say how long what was
        displayed may be kept.
    - Level 2: image, with a required text description. Images arrive in parts (section 8).
-   - Level 3: table.
+   - Level 3: table, with plain-text cells. A long table is paged by replacing a region with each page; there is
+     no command that appends rows (ruled 2026-12-01, CV-4).
 6. Content is placed by adding to the end of a region or by replacing a whole region. Editing in place and inserting
    at a position are not in version 1.
 7. Behaviours a command may trigger in version 1: send a request for commands and carry out the reply; go to an
-   address; send a request again after a time (section 9). A `cast` request is not in version 1.
+   address when the person follows a link; send a request again after a time (section 9). A `cast` request is not in
+   version 1. There is no automatic move to another address (`goto`) in version 1 (ruled 2026-12-01, CV-7). A link
+   holds a full `tempus://` address, never a relative one; a link to another added network is treated as an outside
+   link (5.3, 5.11) (ruled 2026-12-01, CV-6).
 8. Not in version 1: audio, video, a subscription, stored values, and anything that acts on the person's machine
    (copy to clipboard, save a file, notification, launching another application).
 9. Appearance: commands say what a thing is. The viewer alone chooses fonts, colours and layout and follows the
@@ -225,18 +237,25 @@ the new native application, not a web browser.
 1. Before anything is drawn or carried out, the viewer must decode the reply with bounds applied during decoding
    and check every command against the vocabulary and the limits in section 11. Terms that are not data (process
    identifiers, functions, references) must be refused.
-2. A reply that fails is refused whole.
-3. Unknown things:
+2. A reply that fails the checks of `vocabulary/v1.md` section 3 is refused whole: one that is not a list of tagged
+   commands, holds a term that is not data, passes a limit, states no version or a newer one, holds an unknown action
+   command, or (if tied to a region) touches a region outside its own. Any other fault in a known command refuses that
+   command only, with a visible note (ruled 2026-12-01, CV-9, CV-10).
+3. Unknown things (an unknown command whose map has the key `into` is a display command; any other is an action
+   command; ruled 2026-12-01, CV-2):
    - an unknown action command, or a reply whose version is newer than the viewer's: refuse the whole reply and
      tell the person the page needs a newer viewer;
    - an unknown display command: use the fallback the author supplied, otherwise skip it with a visible note that
      something was left out.
-4. A command that lacks required accessibility information (section 10) is refused or shown with a visible mark.
+4. A command that lacks required accessibility information (section 10) is refused, with a visible note in its place
+   (ruled 2026-12-01, CV-8).
 
 ## 7. Assembling a render
 
 1. A first reply may display a frame of named regions and name the further requests to send to fill them.
-2. A reply to a request tied to a region may apply only inside that region.
+2. A reply to a request tied to a region may apply only inside that region. When it is accepted the viewer empties the
+   region and then carries out its commands (ruled 2026-12-01, CV-3). A reply that names a region outside its own is
+   refused whole (CV-10).
 3. Each region appears as its reply arrives. A region still waiting shows a "loading" mark. A region that failed
    shows "could not be fetched" with a "try again" control.
 4. There is no automatic retry of a failed region.
@@ -250,6 +269,9 @@ the new native application, not a web browser.
 
 1. An image has a required text description.
 2. An image larger than one frame is requested in parts: a stated range of a named object, repeated until complete.
+   The image command names the request for its parts, and the viewer adds the offset and length as text arguments;
+   a part reply is one binary. A small image may come whole in the command. Only PNG and JPEG are shown (ruled
+   2026-12-01, CV-11; `vocabulary/v1.md` section 6).
 3. A total size cap applies. Above it the viewer shows a "too large" mark instead of the image.
 4. One part is at most 131000 bytes by default (configurable, section 11), the largest that fits one frame with the
    reply around it. The viewer fetches the parts of an image one or two at a time, never more, because the bridge
@@ -258,14 +280,17 @@ the new native application, not a web browser.
 ## 9. Timed refresh
 
 1. A command may ask the viewer to send a stated look-only request again for a region after a stated time.
-2. The viewer enforces a minimum interval (section 11).
+2. The viewer enforces a minimum interval (section 11): a shorter interval is raised to the minimum (ruled 2026-12-01,
+   CV-12).
 3. A region that contains a field the person has edited must never be refreshed.
 4. Each refresh is a request and counts against the person's allowance at the bridge.
 
 ## 10. Accessibility
 
-1. An image without a text description, and a form field without a label, are refused or shown with a visible mark.
-2. A render states its language.
+1. An image without a text description, and a form field or button without a label, are refused with a visible note
+   in their place (ruled 2026-12-01, CV-8).
+2. A render states its language. If its first reply states none, the render is shown, the system language is assumed,
+   and the details panel says so (ruled 2026-12-01, CV-8).
 3. Commands map to the standard SwiftUI controls (which are macOS controls underneath) so that VoiceOver, keyboard navigation, dark mode and system text
    size work without effort from the author. The viewer must pass the text descriptions and labels to the
    operating system's accessibility interface.
@@ -286,6 +311,8 @@ Every limit in this table must be a configuration value, not a constant in the c
 | Automatic requests for one render | 20 |
 | Parts loading at once per tab | 4 |
 | Default port | 481 |
+| Longest time a reply may be kept | 86,400 seconds (a longer stated time is treated as this; CV-13) |
+| Length of a name (region, field, choice value, request) | 1 to 64 bytes (CV-17) |
 | Message payload and reply body (`b`) | 16,384 bytes (the protocol ceiling; a lower value may be configured) |
 | Message topic | 1 to 32 bytes (protocol bounds; fixed) |
 | Messages accepted per sender per minute | 10 |
@@ -300,7 +327,7 @@ configurable.
 ## 12. Keeping, history and tabs
 
 1. A reply may be kept only if it holds display commands only, only for the time its commands state, and only for a
-   look-only request. With no statement, nothing is kept. A kept copy never re-runs an action.
+   look-only request. With no statement, nothing is kept. The longest time is a limit of section 11 (CV-13). A kept copy never re-runs an action.
 2. When the network cannot be reached, the viewer may show a kept copy, clearly marked as old.
 3. Each tab has its own display, history and regions. History offers Back and Forward. Back uses a kept copy where
    one is allowed and otherwise asks the node again. A form is not restored. An action is never repeated by going
@@ -365,6 +392,8 @@ These were not ruled and must be decided before or during the build.
 - OI-3. RULED 2026-11-24: the bridge sends the mark, a non-bridge TRUST node decides it, and the viewer asks the
   bridge first (requirement 5.11). The options considered were: ask the bridge first (chosen), a list read when a
   network is added, and the bridge refusing by itself. Still to be defined on the BEES side: the form of the query.
+  Since the vocabulary ruling (2026-12-01) this also blocks `fetch`, `refresh` and image parts, which must be look-only
+  (requirement 5.4); how long the viewer may hold a mark answer is not decided.
 - OI-4. RULED 2026-11-24 (changed the same day): no cap on tabs for now. The earlier cap of 8 is removed. All tabs on one
   network still share one allowance at the bridge (requirement 12.4), and with no cap that shared counting and the
   viewer's own slowing down are the only protection. A cap may be added if the timing trial shows the bridge's
