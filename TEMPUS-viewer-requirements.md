@@ -33,6 +33,10 @@ Revision 2026-12-01 (network files): the owner accepted that the bridge pass and
 reasonable assumptions on the owner's instruction (NF-1 to NF-10 of `network-file/v1.md`, each open to change). The
 change is in sections 2.7, 2.11, 4, 13, 14.6, 16 and 18.3, and in OI-6, OI-20 and OI-22.
 
+Revision 2026-12-01 (host interface): the owner ruled that the Swift host and the Silica core exchange ETF messages. The
+interface, written from reasonable assumptions on the owner's instruction (HI-1 to HI-12, each open to change), is
+`host-interface/v1.md`. The change is in sections 2.4, 2.5 and 2.7, and in OI-7 and OI-19.
+
 Wording: "must" is a requirement. "Should" is a strong preference that may be dropped with a reason. "The viewer" is
 the new native application, not a web browser.
 
@@ -74,6 +78,8 @@ the new native application, not a web browser.
    runtime. The host pushes each event onto a queue in its C layer. A Silica FFI worker blocks in a C function that
    takes the next event from that queue, casts it to a supervised listener actor, and asks itself again. The host
    never waits for a reply. A failed listener must be restarted by its supervisor. (Shown by the OI-13 spike.)
+   Every event and command is one ETF term, `{Tag, #{...}}` (ruled 2026-12-01); the messages, their keys and the C
+   functions are defined in `host-interface/v1.md`.
 5. Drawing travels the other way. A window actor casts a command to an FFI worker, which passes it to the host.
    Silica may also ask the host to open a new window or a new tab (OI-26, ruled 2026-11-30): it sends a command, the
    host changes its state, and SwiftUI opens the window or tab from that state. The person's own actions in the host
@@ -86,8 +92,9 @@ the new native application, not a web browser.
    messages it is also a listening node (section 18): its one pass (a `tempus_edge` token) admits it to gossip too, and the
    library's node (the `TempusNode` module: listener, gossip stores, shuffle timers and join) runs in the Swift host. The
    viewer is not a client only.
-   Silica actors drive it through the Swift host and the FFI workers of requirement 2.2: a request actor casts a
-   request to an FFI worker, which calls the library and casts the outcome back.
+   Silica actors drive it through the Swift host: a request actor posts a `request` command and the host, on a thread
+   of its own, calls the library and pushes the outcome back as an event (2026-12-01, `host-interface/v1.md` HI-2; no FFI
+   worker blocks on the network). The host keeps the networks' seeds; Silica never holds a private key (HI-3).
 8. The viewer must be built from separate responsibilities at least along these lines (names are indicative):
    network store, key store, address parsing, request sending, reply checking, render assembly, tab, history, kept
    copies, window, event listening, refresh timers, and for messages (section 18): listener, gossip membership, message
@@ -438,7 +445,8 @@ These were not ruled and must be decided before or during the build.
   not run). The viewer therefore needs the Swift library's ETF reader to decode tuples, which is a fix or extension
   made in BEES, in place. Until then the viewer can take the raw bytes from the `Outcome` and decode them itself.
   Rechecked 2026-11-30: still true on disk and at `origin/main` e3ffc7d (`ETF.swift` refuses tags 104 and 105 with
-  `bad_tag`).
+  `bad_tag`). Since 2026-12-01 the host's messages to and from the core are tagged tuples too (`host-interface/v1.md`),
+  so the host needs a tuple-capable ETF codec for that as well.
 - OI-11. CLOSED 2026-11-30: not needed. It asked whether the Silica TCP carrier resolves domain names; requirement 3.3 puts
   resolution in the Swift host, and Silica code does not dial.
 - OI-14. RULED 2026-11-24: the latest macOS version only. The build machine's SDK is macOS 26. Older versions are not
@@ -474,7 +482,8 @@ These were not ruled and must be decided before or during the build.
   restarted inside the embedded process, and an orderly shutdown. Silica's fault handler takes every fatal signal
   and exits with 70, so macOS writes no crash report (the spike's README lists the details).
 - OI-7. RULED in part 2026-11-24: the application shell is in section 13.1. Still open: the exact menus and
-  shortcut keys, the window layout, and the tests for the Swift C interface.
+  shortcut keys, and the window layout. The tests for the Swift C interface are defined in `host-interface/v1.md`
+  section 10 (2026-12-01).
 - OI-8. SETTLED 2026-11-24: the scheme is `tempus` and is the only link type allowed.
 - OI-9. The total image cap of 5 MB is accepted as a configurable starting value. The size of the part waits for the
   timing trial. The test network shows that the largest
