@@ -40,6 +40,12 @@ interface, written from reasonable assumptions on the owner's instruction (HI-1 
 Revision 2026-12-01 (menus): menus and keyboard shortcuts written as reasonable suggestions on the owner's instruction
 (`shell/menus-v1.md`, choices MS-1 to MS-7). The change is in section 13.1 and OI-7.
 
+Revision 2026-12-01 (messages as calls): the owner ruled that a message is an ordinary TRUST `call` frame to
+`tempus_message:deliver`, sent directly to the recipient and answered by a `result` frame (Option E,
+`proposals/tempus-node-messages.md` section 0). It replaces the new `message` frame kinds (OM-1 and OM-2 overridden;
+OM-3, OM-4 and the rest stand). The mark query also needs no BEES change (OI-3). The change is in sections 5.11, 14.5,
+16 and 18, and in OI-3, OI-24 and OI-25.
+
 Wording: "must" is a requirement. "Should" is a strong preference that may be dropped with a reason. "The viewer" is
 the new native application, not a web browser.
 
@@ -208,7 +214,10 @@ the new native application, not a web browser.
     asks the bridge for the mark of the name and sends the real request only if the answer is look-only. If the
     bridge's answer is does-something, is missing, or cannot be read, the viewer refuses the link and says why. The
     query is one request and counts against the person's allowance. The bridge answers it from the decision of its
-    TRUST node. The query's form is to be defined on the BEES side.
+    TRUST node. The query needs no BEES change (ruled 2026-12-01): it is an ordinary `call` of a published name that
+    the bridge routes to the deciding TRUST node, as the test network does (`mark`, one argument, the name; the answer
+    the atom `look_only` or `does_something`; an unknown name fails). The name and form every network must publish are
+    this project's to write down, beside the vocabulary.
 
 ## 6. Replies and the command vocabulary
 
@@ -394,7 +403,7 @@ MS-7, open to change).
    the commands and prints what it would display and do. It also measures the time of real requests, one at a time
    and several in turn, and of image parts. Its numbers decide connection reuse (section 5.8) and the part size
    (section 8.4).
-5. **Messages.** The conformance vectors of the messages proposal (`proposals/tempus-node-messages.md` 4.3) are run against the
+5. **Messages.** The conformance vectors of the messages proposal (`proposals/tempus-node-messages.md` section 0) are run against the
    library reader the viewer uses. The accept rules, block list, rate and stored cap are tested as golden trials. See 18.9.
 6. **Test network.** The viewer, the command-line trial and the window checks run against a test network built
    from BEES and the Silica compiler: one bridge, several TRUST nodes and several TEMPUS nodes. The TRUST nodes
@@ -413,9 +422,12 @@ These were not ruled and must be decided before or during the build.
   network is still open.
 - OI-3. RULED 2026-11-24: the bridge sends the mark, a non-bridge TRUST node decides it, and the viewer asks the
   bridge first (requirement 5.11). The options considered were: ask the bridge first (chosen), a list read when a
-  network is added, and the bridge refusing by itself. Still to be defined on the BEES side: the form of the query.
-  Since the vocabulary ruling (2026-12-01) this also blocks `fetch`, `refresh` and image parts, which must be look-only
-  (requirement 5.4); how long the viewer may hold a mark answer is not decided.
+  network is added, and the bridge refusing by itself. RULED 2026-12-01: not BEES work. BEES has no mark query and
+  needs none (rechecked at `origin/main` 1386da9 and `bees_gen` aa58745): the query is an ordinary published name, which
+  the test network already serves (its bridge exports `mark` as an alias of `mark_of` on the authority node, checked by
+  `run_all.py`). Still open, in this project: writing down the name and form that every network publishes, and how long
+  the viewer may hold a mark answer. Until then `fetch`, `refresh` and image parts, which must be look-only (requirement
+  5.4), follow the test network's form.
 - OI-4. RULED 2026-11-24 (changed the same day): no cap on tabs for now. The earlier cap of 8 is removed. All tabs on one
   network still share one allowance at the bridge (requirement 12.4), and with no cap that shared counting and the
   viewer's own slowing down are the only protection. A cap may be added if the timing trial shows the bridge's
@@ -438,7 +450,8 @@ These were not ruled and must be decided before or during the build.
 - OI-17. RULED 2026-11-24: all arguments are byte strings (requirements 3.5, 5.6 and 5.10). Found by the test network: a TRUST
   export declares `args <ElemType>`, one element type for the whole argument list, so the bridge's MFA table cannot
   type mixed arguments. A number or true/false is written as text and the function reads it; a form is a flat list
-  of alternating names and values. No change to BEES's MFA table is needed. The Swift `callFrame` still has to
+  of alternating names and values. No change to BEES's MFA table is needed. (Rechecked 2026-12-01 at `origin/main`
+  1386da9 and `bees_gen` aa58745: `callFrame` still takes `args: [Int64]`.) The Swift `callFrame` still has to
   take byte strings.
 - OI-18. RULED 2026-11-24: accepted (requirement 2.9). The release compiler's binaries do not carry the standard
   library units; their sources are taken from the Silica repository at the release tag's commit.
@@ -449,7 +462,8 @@ These were not ruled and must be decided before or during the build.
   not run). The viewer therefore needs the Swift library's ETF reader to decode tuples, which is a fix or extension
   made in BEES, in place. Until then the viewer can take the raw bytes from the `Outcome` and decode them itself.
   Rechecked 2026-11-30: still true on disk and at `origin/main` e3ffc7d (`ETF.swift` refuses tags 104 and 105 with
-  `bad_tag`). Since 2026-12-01 the host's messages to and from the core are tagged tuples too (`host-interface/v1.md`),
+  `bad_tag`). Rechecked 2026-12-01: still true at `origin/main` 1386da9 and at `bees_gen` aa58745 (which holds the merged
+  `tempus-extension-nodes`), and on every other branch and worktree of the checkout. Since 2026-12-01 the host's messages to and from the core are tagged tuples too (`host-interface/v1.md`),
   so the host needs a tuple-capable ETF codec for that as well.
 - OI-11. CLOSED 2026-11-30: not needed. It asked whether the Silica TCP carrier resolves domain names; requirement 3.3 puts
   resolution in the Swift host, and Silica code does not dial.
@@ -474,7 +488,8 @@ These were not ruled and must be decided before or during the build.
   and a real TLS 1.3 handshake and admission succeed with the Keychain-held key. Still open: whether to use the
   file-based login keychain (worked) or the data-protection keychain (refused for an unsigned build, -34018), which
   depends on code signing; and access from a rebuilt or re-signed binary, untested. Also found: the library's
-  `dial` requires the dialer to carry an advertised `host:port`, and a test pass for the viewer's own key can be made
+  `dial` requires the dialer to carry an advertised `host:port` (still so on 2026-12-01 at `origin/main` 1386da9 and
+  `bees_gen` aa58745: `Connection.swift` `dial` returns `unreachable` when `identity.addr` is missing), and a test pass for the viewer's own key can be made
   from the library's public calls, which is how requirement 4.9 now works. Since the messages ruling this matters for the
   listener as well: the viewer's advertised `host:port` is what other nodes dial (section 18.4).
 - OI-13. ANSWERED 2026-11-24 by the spike in `spikes/oi-13`: yes. The Silica program's entry symbol is `main`
@@ -529,12 +544,16 @@ These were not ruled and must be decided before or during the build.
   quickly. Still open: how those calls are reached from Silica's FFI workers, how the events reach the event queue
   of requirement 2.4, how its threads and the shuffle timers fit with the SwiftUI main thread, the default fixed port, how the LAN address is found and kept up to date when the machine's network
   changes, and what happens at sleep and wake. Not tried.
-- OI-24. OPEN, BEES work: the message frame (kinds 15 and 16), the connection actor changes, the node's application message,
-  and the Swift library's send-message wrapper and listener handler hook, as in `proposals/tempus-node-messages.md` sections 4.1
-  and 4.2. Nothing is built. The viewer's messaging cannot be built until the Swift part exists. Also not yet fixed: the
-  library's own node-wide bounds and their start values.
-- OI-25. OPEN: changes to the test network so a node can message the viewer: an edge token for the viewer's key, a sentinel and
-  edges that run the message handler, and checks of both directions (messages proposal section 5). The viewer's listener must
+- OI-24. NARROWED 2026-12-01 by the ruling for Option E (`proposals/tempus-node-messages.md` section 0): no new frame kinds
+  and no change to the Silica node. What BEES still needs, in the Swift library only: `callFrame` with byte-string
+  arguments (also requirement 5.10), and an opt-in hook in `TempusNode` that hands an admitted peer's `call` to the
+  application instead of refusing it ("call and cast are served by a bridge only", `Node.swift`, `bees_gen` aa58745).
+  Neither is built (rechecked 2026-12-01 at `origin/main` 1386da9 and `bees_gen` aa58745). Also not yet fixed: the
+  library's own node-wide bounds and their start values; until then the viewer's limits (section 11) apply.
+- OI-25. OPEN: changes to the test network so a node can message the viewer: an edge token for the viewer's key, and checks of
+  both directions. Since Option E (2026-12-01) the sender can be BEES's Python example client, which already builds and dials
+  `call` frames, and the receiver the viewer sends to can be a Python or Swift `Listener`; the Silica-built edges cannot
+  receive messages without the hook of OI-24 in the Silica node part. The viewer's listener must
   be reachable from the test network's nodes on the same machine (loopback or the LAN address), which also needs OI-23.
 - OI-26. RULED 2026-11-30: yes (requirement 2.5). Was: whether Silica may ask for a new window or tab. The Swift host starts first: it owns the
   main thread, SwiftUI's `WindowGroup` opens the first window, and the host starts the Silica runtime on a thread of its own
@@ -572,8 +591,8 @@ These were not ruled and must be decided before or during the build.
 
 - BEES (`/Users/yenrab/project-bees`): the Swift TEMPUS client library, used in place and not copied; the update of
   its `callFrame` (requirement 5.10); fixes to it as bugs are found; the bridge, TRUST and TEMPUS nodes for the test
-  network; and any change that OI-3 or OI-5 requires; and the message frame, the Swift send-message wrapper and listener
-  handler hook, and the test network changes for messages (OI-24, OI-25).
+  network; and any change that OI-5 requires (OI-3 needs none, ruled 2026-12-01); and the Swift library's opt-in `call` hook in `TempusNode` for
+  messages, and the test network changes for messages (OI-24, OI-25).
 - Silica (https://github.com/Silica-Language-and-Compiler/silica): FFI to a C interface (present in
   `trials/ffi_addition`), actors, supervisors, and the compiler binaries from its releases (requirement 2.9).
 - A Swift host with a C interface for the window, the controls, the Keychain, the listener and the messages, linked with
@@ -592,14 +611,16 @@ TLS 1.3 over TCP.
 
 ## 18. Messages (ruled 2026-11-24)
 
-Source: the rulings OM-1 to OM-19 in `proposals/tempus-node-messages.md`, which holds the wire definition. Nothing here is
-built, and the BEES side is not built either (OI-24).
+Source: the rulings OM-1 to OM-19 in `proposals/tempus-node-messages.md`, and its section 0 (2026-12-01), which holds the
+wire definition: a message is a TRUST `call` to `tempus_message:deliver` with arguments `[Topic, Body]`, answered by a
+`result`. Nothing here is built, and the BEES side is not built either (OI-24).
 
 ### 18.1 Sending
 
 1. The viewer must be able to send one message to one node: a message names the recipient's key (its peer id, the SHA-512 of its
    public key), carries a topic (opaque bytes, 1 to 32) and a body (0 to 16,384 bytes), and is sent through the Swift library on
-   its own TLS 1.3 connection. It is one message per connection: one request and one reply, then close.
+   its own TLS 1.3 connection, as a `call` frame built with `callFrame` (section 0 of the proposal). It is one message per
+   connection: one request and one reply, then close.
 2. After admission the viewer must check that the connected node's id is the recipient's id, and close without sending if it
    is not.
 3. The person sends by a compose form: recipient key and address, topic, body. The form shows the reply, or "not delivered".
@@ -620,8 +641,10 @@ built, and the BEES side is not built either (OI-24).
 4. A sender may be blocked by key. A message from a blocked key is refused by closing.
 5. A per-sender rate (default 10 a minute) applies, and a message over it is refused. These are the viewer's own limits; the
    library's node-wide bounds apply as well (OM-8, OM-12).
-6. The viewer must check a received message against the protocol's bounds (a map of the fixed keys in name order, topic 1 to 32
-   bytes, body up to 16,384 bytes, `to` equal to its own id) and refuse one that fails, by closing with no reply.
+6. The viewer must check a received message against the bounds of the proposal's section 0 (a `call`, not a `cast`; `m` is
+   `tempus_message` and `f` is `deliver`; exactly two binary arguments, a topic of 1 to 32 bytes and a body of up to 16,384
+   bytes) and refuse one that fails, by closing with no reply. There is no `to` field: the connection was admitted by the
+   viewer, so the viewer is the recipient.
 7. The viewer replies to a message with an empty body as acknowledgement (ruled 2026-11-30). It does
    not deduplicate by library; if it shows the same message twice because of a retry, that is how it behaves (OM-6).
 8. No message is delivered while the viewer is closed. NAT and a closed firewall make the viewer unreachable, and v1 does nothing
@@ -687,8 +710,8 @@ listening port, the advertised address, the per-sender rate, and the stored cap.
 
 ### 18.9 Conformance and verification
 
-1. The vectors of `proposals/tempus-node-messages.md` section 4.3 (valid and refused, keys out of order refused) are run
-   against the reader the viewer uses, and the viewer's builder produces the bytes of V1 to V4 for the same inputs.
+1. The vectors of `proposals/tempus-node-messages.md` section 0 (`call` and `result` bytes for fixed inputs, and refused
+   cases) are run against the reader the viewer uses, and the viewer's builder produces the same bytes for the same inputs.
 2. The accept rules, the block list, the per-sender rate and the stored cap are golden trials of the Silica or Swift part that holds them.
 3. The window parts (messages view, compose form, settings) are on the written checklist of 14.3.
 4. The test network of 14.6 has a node that sends the viewer a message and the viewer sends to an edge (proposal section 5).

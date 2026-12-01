@@ -9,6 +9,54 @@ written as a proposal to BEES's design (`development-plan/tempus-design.md`) and
 > (the Swift application in this repository) sends and receives messages in v1 (OM-9, OM-16 to OM-19); its requirements are in
 > `TEMPUS-viewer-requirements.md` section 18 and its work is listed in section 4.5.
 
+> **Revision (2026-12-01): messages ride TRUST's `call` frame (Option E, section 0).** The owner ruled for Option E,
+> which replaces Option A. OM-1 (new kinds in `tempus/1`) and OM-2 (kinds 15 and 16 and their keys) are overridden.
+> Every other ruling stands, OM-3 (the existing TLS 1.3 `tempus/1` connection) and OM-4 (one message per connection)
+> included. Sections 3.1 to 3.3, 4.1 to 4.3 and the frame parts of 4.4 describe Option A and are kept only as a record.
+> Sections 3.0 and 3.4 to 3.10 still hold where they do not name the `message` frame.
+
+## 0. The ruled form (2026-12-01): a message is a `call`
+
+A message is an ordinary TRUST `call` frame, sent by the dialing side as the one request of an admitted `tempus/1`
+connection (writing-a-tempus-client.md section 6), and answered by an ordinary `result` frame. Then the connection closes.
+
+```
+call:    #{t => call, ver => 1, req_id => <<16 bytes>>, m => tempus_message, f => deliver, a => 2,
+           args => [Topic, Body], opts => #{}}
+result:  #{t => result, ver => 1, req_id => <<the call's req_id>>, value => Reply}
+```
+
+- `Topic` is a binary of 1 to 32 bytes (OM-14). `Body` is a binary of 0 to 16,384 bytes. `Reply` is a binary of 0 to
+  16,384 bytes (OM-11). A viewer answers with the empty binary (requirement 18.2.7).
+- A receiver refuses, by closing with no reply, a `cast`, another `m` or `f`, `a` other than 2, `args` that are not exactly
+  two binaries within the bounds, or a frame over the bound. It also refuses for its own reasons: receiving off, a sender
+  type it does not accept, a blocked key, or the rate.
+- There is no `to` field. The sender checks after admission that the peer it reached has the recipient's id, and closes
+  without sending otherwise (requirement 18.1.2). The receiver is whoever admitted the connection.
+- A message never reaches TRUST. A `call` to `tempus_message:deliver` is answered by the receiving application, not
+  routed.
+
+Why: it needs no new kind in `tempus/1`, no change to the Silica node's frames or connection actor, and no new frame in
+any client. Every client that can build a `call` for a bridge can already send a message. What it needs in BEES:
+
+1. The Swift `callFrame` takes byte-string arguments (requirement 5.10; the viewer needs this for pages anyway).
+2. An opt-in hook in the Swift library's `TempusNode`. Today its connection layer passes `call` and `cast` through
+   (`NodeConnection.swift`) and `Node.request` refuses them: "call and cast are served by a bridge only". With the hook set,
+   the frame and the admitted peer go to the application, which answers or closes. With no hook, nothing changes. The
+   library's `Listener` already hands a `call` to its handler as `.other(kind: "call", ...)`.
+
+What it costs:
+
+- BEES's design rule that nothing calls into an edge (OQ-13) is set aside for a node that sets the hook. A node without the
+  hook keeps the rule.
+- A Silica-built node cannot receive a message unless the same hook is added to the Silica node part. It can send one.
+- The node-wide bounds of section 3.8 become the application's (the viewer's limits of requirement 11) until the
+  library has its own.
+
+Vectors (requirement 18.9.1) replace V1 to V4 of section 4.3: the `call` and `result` bytes for fixed inputs, keys in name
+order as Silica writes them, plus refused cases (a `cast`, the wrong `f`, three args, a topic of 33 bytes, a body of
+16,385 bytes). They are to be written in this repository with `testnet/data/etf.py`.
+
 Owner constraint received with this task: TEMPUS nodes talk to each other directly, peer to peer, and never through a
 bridge or any other node. That removes the relay option (section 2, "Ruled out") and shapes sections 3 and 5.
 
@@ -52,7 +100,7 @@ node on the path, is ruled out by the owner. It would also have fought the exist
 nothing, and an edge's identity is never passed onward (`bees:development-plan/tempus-design.md:1124-1127`;
 "TRUST node to edge, bridge to edge: not provided", line 372). Not considered further.
 
-### Option A: a `message` frame on the existing admitted connection (recommended, ruled: OM-1, OM-3, OM-4)
+### Option A: a `message` frame on the existing admitted connection (ruled 2026-11-24, replaced 2026-12-01 by Option E, section 0)
 
 A new request kind, `message`, sent by the dialing side as the one request of a connection; the answer is one
 `message_reply` frame; then close. It reuses TLS, admission, the connection deadline, `inflight_max`, the frame
@@ -87,6 +135,12 @@ Piggy-back on gossip. Rejected: a shuffle frame is "one entry that does not veri
 (writing-a-tempus-client.md section 8); mixing payloads into it couples membership correctness to application data, and
 gossip partners are chosen at random, not by the application.
 
+### Option E: a TRUST `call` frame, directly to the recipient (ruled 2026-12-01; section 0)
+
+Not weighed in the first three revisions. It reuses the `call` and `result` frames that every client already writes for
+bridges, so it adds no kind to `tempus/1`. Its one library change is a hook in the Swift `TempusNode`; its one rule change
+is that a node that sets the hook may be called although it is an edge.
+
 ### Option D: use the test hook (`ext`, `driven`)
 
 The hook hands unknown kinds to an application actor, but only for `driven` nodes, loopback listeners only, and it
@@ -99,7 +153,7 @@ Option A for v1: a `message` request on the existing admitted `tempus/1` connect
 over the existing TLS-over-`(:tcp)` transport, with node-wide bounds (section 3.8) so floods do not starve gossip, and
 `ver` in the frame so a later version can add connection reuse. It adds no encoding and no transport.
 
-## 3. Wire definition for the recommended option
+## 3. Wire definition for Option A (replaced 2026-12-01; see section 0)
 
 Style follows `bees:development-plan/tempus-design.md` section 5 and `bees:src/tempus/bees_tempus_frame.silica`: one ETF
 map per frame inside the 4-byte length; key `t` names the message; at most four keys in any map (SD-37); unknown, missing or
@@ -419,7 +473,7 @@ Gossip runner: `example_tempus_clients/gossip/gossip_run.py` and its `Makefile` 
 
 Each client's README (`*/README.md`) and `example_tempus_clients/README.md` need a line.
 
-### 4.3 Conformance vectors (ETF bytes, shared by all languages)
+### 4.3 Conformance vectors (ETF bytes, shared by all languages) (Option A; replaced 2026-12-01, section 0)
 
 The existing conformance is: each client builds and reads the same frames and the trials compare bytes
 (`writing-a-tempus-client.md` section 4: the form "the trials compare byte for byte"); the Python rules are compared with the
@@ -532,10 +586,10 @@ are running there.
 
 Each has options and a recommendation.
 
-- OM-1. **RULED 2026-11-24 by the owner: new kinds inside `tempus/1` (the recommendation).** Where does the change live: new kinds in `tempus/1` (recommended) or `tempus/2`? A `tempus/2` ALPN (a new ALPN name, so against the no-new-transport ruling unless the owner allows it) would let old
+- OM-1. **OVERRIDDEN 2026-12-01 by Option E (section 0): no new kind.** **RULED 2026-11-24 by the owner: new kinds inside `tempus/1` (the recommendation).** Where does the change live: new kinds in `tempus/1` (recommended) or `tempus/2`? A `tempus/2` ALPN (a new ALPN name, so against the no-new-transport ruling unless the owner allows it) would let old
   nodes refuse at the handshake, but forks every client. Recommendation: kinds in `tempus/1`; an old node refuses an
   unknown kind with a plain close, which the sender treats as failure.
-- OM-2. **RULED 2026-11-24 by the owner: kinds 15 (`message`) and 16 (`message_reply`); the short key names `to`, `k`, `b`; keys in name order REQUIRED (a frame with keys out of order is refused, so vector I8 is invalid).** Key names, kind numbers, and whether key order is checked. The guide (section 14) says it did not check whether a node
+- OM-2. **OVERRIDDEN 2026-12-01 by Option E (section 0): no kinds 15 and 16.** **RULED 2026-11-24 by the owner: kinds 15 (`message`) and 16 (`message_reply`); the short key names `to`, `k`, `b`; keys in name order REQUIRED (a frame with keys out of order is refused, so vector I8 is invalid).** Key names, kind numbers, and whether key order is checked. The guide (section 14) says it did not check whether a node
   accepts other valid ETF forms. Options: (a) the letters above; (b) longer names (`topic`, `payload`). Recommendation: (a) is
   compact but BEES's atoms are few; (b) reads better and costs a few bytes. Owner (or BEES) to choose; order: require it, as the
   other frames do ("keys in name order", section 5).
