@@ -15,8 +15,8 @@
 #                     source repository, and git run in a copy could change that worktree's index).
 #   BEES_BRANCH       with BEES_SOURCE: the branch to copy. Its checkout is found among BEES_SOURCE's worktrees (the main
 #                     checkout or any `git worktree`), so the copy follows the branch wherever it is checked out.
-# For this project (2026-12-01): BEES_SOURCE=../project-bees BEES_BRANCH=bees_gen, where the unpushed work is (tempus-extension-nodes
-# was merged into main as PR #3 and main into bees_gen).
+# For this project (2026-12-02): BEES_SOURCE=../project-bees BEES_BRANCH=main (bees_gen, PR #5, swift-extension-fixes, PR #6, and
+# T9, tag v0.1.3, are all merged into main).
 # The built nodes name files inside BEES_ROOT by absolute path (certificates and keys), so both roots must stay where they are
 # after the build: a root under a temporary directory is refused, because a cleared scratch directory leaves nodes that
 # cannot load their certificates.

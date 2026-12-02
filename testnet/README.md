@@ -66,12 +66,12 @@ release compiler was not on the machine.
 
 ## The first slice
 
-    SILICA_COMPILER=<release compiler> BEES_SOURCE=../project-bees BEES_BRANCH=bees_gen testnet/build.sh
+    SILICA_COMPILER=<release compiler> BEES_SOURCE=../project-bees BEES_BRANCH=main testnet/build.sh
     testnet/run_slice.sh
 
 `build.sh` copies project-bees from the checkout of branch `BEES_BRANCH` among the worktrees of `BEES_SOURCE` (the
-repository beside this one; its branch `bees_gen` holds BEES work not yet pushed, and since 2026-12-01 also the former
-`tempus-extension-nodes`, merged through `main`), without `.git`, into `testnet/.deps/project-bees` at the start of every build, and clones Silica into
+repository beside this one; since 2026-12-02 its `main` holds all the BEES work the viewer needs: `bees_gen`,
+`swift-extension-fixes` and T9), without `.git`, into `testnet/.deps/project-bees` at the start of every build, and clones Silica into
 `testnet/.deps/silica`. Without `BEES_SOURCE` it clones project-bees there too. It puts them in `testnet/.deps/` (or where `BEES_ROOT` and `SILICA_ROOT` say; never
 under a temporary directory, because the built nodes name the certificates in the BEES clone by absolute path, and a
 cleared scratch directory left a network whose nodes could not load them, found 2026-11-30), checks Silica out at the release commit

@@ -46,6 +46,10 @@ Revision 2026-12-01 (messages as calls): the owner ruled that a message is an or
 OM-3, OM-4 and the rest stand). The mark query also needs no BEES change (OI-3). The change is in sections 5.11, 14.5,
 16 and 18, and in OI-3, OI-24 and OI-25.
 
+Revision 2026-12-02 (BEES T9 merged): BEES merged T9 into `main` (d219c41, tag v0.1.3). `main` now holds everything the
+viewer needs from BEES: the tuple-reading TRUST codec (OI-19), `dial(..., advertise:)` (OI-12), `callFrame(..., terms:)`
+(5.10) and serving calls on an edge (OI-24). The test network builds from `main` (`testnet/README.md`).
+
 Wording: "must" is a requirement. "Should" is a strong preference that may be dropped with a reason. "The viewer" is
 the new native application, not a web browser.
 
@@ -450,8 +454,9 @@ These were not ruled and must be decided before or during the build.
 - OI-17. RULED 2026-11-24: all arguments are byte strings (requirements 3.5, 5.6 and 5.10). Found by the test network: a TRUST
   export declares `args <ElemType>`, one element type for the whole argument list, so the bridge's MFA table cannot
   type mixed arguments. A number or true/false is written as text and the function reads it; a form is a flat list
-  of alternating names and values. No change to BEES's MFA table is needed. (Rechecked 2026-12-01 at `origin/main`
-  1386da9 and `bees_gen` aa58745: `callFrame` still takes `args: [Int64]`.) The Swift `callFrame` still has to
+  of alternating names and values. No change to BEES's MFA table is needed. (FIXED 2026-12-01 in `swift-extension-fixes` (f81d7fb), merged into `main` as PR #6 (12c4fe8, tag v0.1.2), and in
+  `tempus-t9-calls` (786bee2, built and run on the Mac 2026-12-01), which merges it with T9; T9 merged into `main` 2026-12-02 (d219c41, tag v0.1.3; `main` cfbade3, tag v0.1.4, has the same Swift library as 786bee2): PR #6 had `callFrame(..., args: [Term])`; T9 renames it
+  `callFrame(..., terms: [Term])` and keeps `args:` for integers only, so the viewer writes `terms:`.) The Swift `callFrame` still has to
   take byte strings.
 - OI-18. RULED 2026-11-24: accepted (requirement 2.9). The release compiler's binaries do not carry the standard
   library units; their sources are taken from the Silica repository at the release tag's commit.
@@ -462,7 +467,14 @@ These were not ruled and must be decided before or during the build.
   not run). The viewer therefore needs the Swift library's ETF reader to decode tuples, which is a fix or extension
   made in BEES, in place. Until then the viewer can take the raw bytes from the `Outcome` and decode them itself.
   Rechecked 2026-11-30: still true on disk and at `origin/main` e3ffc7d (`ETF.swift` refuses tags 104 and 105 with
-  `bad_tag`). Rechecked 2026-12-01: still true at `origin/main` 1386da9 and at `bees_gen` aa58745 (which holds the merged
+  `bad_tag`). FIXED 2026-12-01 in `swift-extension-fixes` (f81d7fb), merged into `main` as PR #6 (12c4fe8, tag v0.1.2), and in
+  `tempus-t9-calls` (786bee2, built and run on the Mac 2026-12-01), which merges it with T9; T9 merged into `main` 2026-12-02 (d219c41, tag v0.1.3; `main` cfbade3, tag v0.1.4, has the same Swift library as 786bee2): on `main` TRUST
+  frames are read in the codec's `.trust` profile (tuples, floats, nesting to 128). Checked 2026-12-01 with the Swift
+  library of `tempus-t9-calls` (786bee2, the same library as `main` cfbade3): all 60 test-network replies and pages, all image parts (up to 131000 bytes) and every
+  conformance case read inside a `result` frame (only `pid_in_reply` and `improper_list` are refused by the codec, which
+  is their verdict anyway), each value re-encodes to the reply's own bytes, and the library's tests pass (553, 302, model
+  check 2860). PR #6 alone (12c4fe8) was not enough: there `readAny` still read TRUST frames with a nesting limit of 6, which
+  refused every test-network reply but the smallest (run 2026-12-01); T9 fixed that. Before: still true at `origin/main` 1386da9 and at `bees_gen` aa58745 (which holds the merged
   `tempus-extension-nodes`), and on every other branch and worktree of the checkout. Since 2026-12-01 the host's messages to and from the core are tagged tuples too (`host-interface/v1.md`),
   so the host needs a tuple-capable ETF codec for that as well.
 - OI-11. CLOSED 2026-11-30: not needed. It asked whether the Silica TCP carrier resolves domain names; requirement 3.3 puts
@@ -488,7 +500,9 @@ These were not ruled and must be decided before or during the build.
   and a real TLS 1.3 handshake and admission succeed with the Keychain-held key. Still open: whether to use the
   file-based login keychain (worked) or the data-protection keychain (refused for an unsigned build, -34018), which
   depends on code signing; and access from a rebuilt or re-signed binary, untested. Also found: the library's
-  `dial` requires the dialer to carry an advertised `host:port` (still so on 2026-12-01 at `origin/main` 1386da9 and
+  `dial` requires the dialer to carry an advertised `host:port` (FIXED 2026-12-01 in `swift-extension-fixes` (f81d7fb), merged into `main` as PR #6 (12c4fe8, tag v0.1.2), and in
+  `tempus-t9-calls` (786bee2, built and run on the Mac 2026-12-01), which merges it with T9; T9 merged into `main` 2026-12-02 (d219c41, tag v0.1.3; `main` cfbade3, tag v0.1.4, has the same Swift library as 786bee2):
+  `dial(..., advertise:)`; before, still so at `origin/main` 1386da9 and
   `bees_gen` aa58745: `Connection.swift` `dial` returns `unreachable` when `identity.addr` is missing), and a test pass for the viewer's own key can be made
   from the library's public calls, which is how requirement 4.9 now works. Since the messages ruling this matters for the
   listener as well: the viewer's advertised `host:port` is what other nodes dial (section 18.4).
@@ -544,12 +558,19 @@ These were not ruled and must be decided before or during the build.
   quickly. Still open: how those calls are reached from Silica's FFI workers, how the events reach the event queue
   of requirement 2.4, how its threads and the shuffle timers fit with the SwiftUI main thread, the default fixed port, how the LAN address is found and kept up to date when the machine's network
   changes, and what happens at sleep and wake. Not tried.
-- OI-24. NARROWED 2026-12-01 by the ruling for Option E (`proposals/tempus-node-messages.md` section 0): no new frame kinds
-  and no change to the Silica node. What BEES still needs, in the Swift library only: `callFrame` with byte-string
-  arguments (also requirement 5.10), and an opt-in hook in `TempusNode` that hands an admitted peer's `call` to the
-  application instead of refusing it ("call and cast are served by a bridge only", `Node.swift`, `bees_gen` aa58745).
-  Neither is built (rechecked 2026-12-01 at `origin/main` 1386da9 and `bees_gen` aa58745). Also not yet fixed: the
-  library's own node-wide bounds and their start values; until then the viewer's limits (section 11) apply.
+- OI-24. NARROWED 2026-12-01 by the ruling for Option E (`proposals/tempus-node-messages.md` section 0): no new frame
+  kinds. What it needed: `callFrame` with byte-string arguments (requirement 5.10), and a way for the viewer's `TempusNode`
+  to answer an admitted peer's `call`. Both exist in `swift-extension-fixes` (f81d7fb), merged into `main` as PR #6 (12c4fe8, tag v0.1.2), and in
+  `tempus-t9-calls` (786bee2, built and run on the Mac 2026-12-01), which merges it with T9; T9 merged into `main` 2026-12-02 (d219c41, tag v0.1.3; `main` cfbade3, tag v0.1.4, has the same Swift library as 786bee2): BEES milestone T9 (rulings OQ-26, NQ-24 to
+  NQ-29) lets a node with the edge role serve calls from a table of exports (`Serving`, `Serve.swift`), judged as a bridge
+  judges them, and call a peer (`TempusNode.call`); the Silica node gets the same (`bees_tempus_serve.part`). So the viewer
+  serves `tempus_message:deliver/2`, and no separate hook is needed. Consequences: only a peer admitted as an edge may call
+  an edge (NQ-26), so a message comes only from an edge; a serving node must set `term_depth_max` (no default when serving;
+  a message's `call` nests only 3 deep, so the viewer sets 16, which leaves room). T9 (Swift and Silica sides) was built
+  and run on the Mac on 2026-12-01 (33 trial leaves with no diff; every extension's tests pass; BEES
+  `development-plan/tempus-progress.md`). Before T9, `main` (12c4fe8) still refused every call
+  ("call and cast are served by a bridge only"). Still not
+  settled: the node-wide bounds the viewer passes in `Serving`.
 - OI-25. OPEN: changes to the test network so a node can message the viewer: an edge token for the viewer's key, and checks of
   both directions. Since Option E (2026-12-01) the sender can be BEES's Python example client, which already builds and dials
   `call` frames, and the receiver the viewer sends to can be a Python or Swift `Listener`; the Silica-built edges cannot

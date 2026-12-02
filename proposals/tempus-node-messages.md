@@ -40,16 +40,17 @@ Why: it needs no new kind in `tempus/1`, no change to the Silica node's frames o
 any client. Every client that can build a `call` for a bridge can already send a message. What it needs in BEES:
 
 1. The Swift `callFrame` takes byte-string arguments (requirement 5.10; the viewer needs this for pages anyway).
-2. An opt-in hook in the Swift library's `TempusNode`. Today its connection layer passes `call` and `cast` through
-   (`NodeConnection.swift`) and `Node.request` refuses them: "call and cast are served by a bridge only". With the hook set,
-   the frame and the admitted peer go to the application, which answers or closes. With no hook, nothing changes. The
-   library's `Listener` already hands a `call` to its handler as `.other(kind: "call", ...)`.
+2. A way for `TempusNode` to answer a `call`. BEES milestone T9 provides it (built and run 2026-12-01, merged into `main` 2026-12-02, tag v0.1.3;
+   rulings OQ-26 and NQ-24 to NQ-29): a node with the edge role that is given a table of exports (`Serving`) serves calls
+   from admitted edges, judged as a bridge judges them, and the Silica node gets the same. The viewer serves
+   `tempus_message:deliver/2`. Only an edge may call an edge (NQ-26), so messages come from edges. The library's `Listener`
+   also hands a `call` to its handler as `.other(kind: "call", ...)`.
 
 What it costs:
 
-- BEES's design rule that nothing calls into an edge (OQ-13) is set aside for a node that sets the hook. A node without the
-  hook keeps the rule.
-- A Silica-built node cannot receive a message unless the same hook is added to the Silica node part. It can send one.
+- BEES's rule that nothing calls into an edge (OQ-13) was replaced in BEES by OQ-26 (2026-11-30): an edge may serve calls
+  from other edges, opting in with a table of exports.
+- A Silica-built node receives messages too (`bees_tempus_serve.part`, part of T9).
 - The node-wide bounds of section 3.8 become the application's (the viewer's limits of requirement 11) until the
   library has its own.
 
