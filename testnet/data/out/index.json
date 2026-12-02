@@ -13,7 +13,7 @@
    "why": "headings, runs, lists, quotation, rule, preformatted"
   },
   {
-   "bytes": 3433,
+   "bytes": 3479,
    "name": "form_and_table",
    "verdict": "accept",
    "why": "a form with three field kinds and a table"

@@ -4,12 +4,9 @@
 # a parsed address (vw_address)
 ADDR = { ok: boolean, why: string, host: string, port: int64, name: string, args: List[string, mem(normal)] }
 
-# one tab: its id, its window, the address it shows
-TAB = { tab: int64, window: int64, address: string }
-TABS = List[$TAB$, mem(normal)]
 
 # one added network as the tabs see it: its id, the person's name for it, its bridges as "host:port"
-NETV = { id: string, name: string, hosts: List[string, mem(normal)] }
+NETV = { id: string, name: string, hosts: List[string, mem(normal)], ready: boolean }
 NETVS = List[$NETV$, mem(normal)]
 
 
@@ -36,10 +33,39 @@ PENDS = List[$PEND$, mem(normal)]
 NW = { list: $NETS$, pend: $PENDS$, ref: int64, now: int64 }
 
 # the state of every child of the root supervisor (they must share one type); each actor uses its own fields
-CS = { n: int64, tabs: $TABS$, nets: $NETVS$, nw: $NW$ }
+# a region of a tab's render: its items newest first (each the bytes of one item, host-interface 6.2)
+TRG = { name: string, parent: string, depth: int64, items: List[string, mem(normal)] }
+TRGS = List[$TRG$, mem(normal)]
+# a request a tab waits for: rq its number, region the region its reply fills, first true for the render's first reply
+WAIT = { rq: int64, region: string, first: boolean }
+WAITS = List[$WAIT$, mem(normal)]
+# one tab: its id and window; the render: the address, its network, host and port, title, regions, what the items stand
+# for, the next item number, automatic requests sent, requests waited for
+TAB = { tab: int64, window: int64, address: string, net: string, host: string, port: int64, title: string, regions: $TRGS$, refs: $IREFS$, next: int64, autos: int64, waits: $WAITS$ }
+TABS = List[$TAB$, mem(normal)]
+# the tabs actor's part of the state: its tabs, the networks as it knows them, the next request number
+TS = { list: $TABS$, nets: $NETVS$, rq: int64 }
+
+CS = { n: int64, ts: $TS$, nw: $NW$ }
 SPEC = { id: atom, agent_type: :worker | :supervisor, initial_state: $CS$, behavior: fn(msg: string, state: $CS$) -> (:no_reply, $CS$), restart: :permanent | :temporary | :transient, shutdown: int64, flavor: :plain | :dangerous, state_policy: state_policy }
 
 # the events each actor decodes (host-interface/v1.md section 5); `nets` is the networks actor telling the tabs
-TABS_EV = (:tab_opened, { ref: int64, tab: int64, window: int64 }) | (:tab_closed, { tab: int64 }) | (:address, { tab: int64, text: string }) | (:resync, {}) | (:nets, { list: $NETVS$ })
+TABS_EV = (:tab_opened, { ref: int64, tab: int64, window: int64 }) | (:tab_closed, { tab: int64 }) | (:address, { tab: int64, text: string }) | (:resync, {}) | (:nets, { list: $NETVS$ }) | (:outcome, { body: string, req: int64, result: :ok | :failed })
 TOKEN_FIELDS = { exp: int64, kid: string, nbf: int64, sub: string, typ: string }
 NETS_EV = (:start, { now: int64, stored: List[{ key: string, value: string }, mem(normal)] }) | (:file, { data: string, name: string }) | (:confirm, { ref: int64, yes: boolean }) | (:rename, { name: string, network: string }) | (:remove_network, { network: string }) | (:key_made, { network: string, pub: string, ref: int64 }) | (:token_checked, { fields: $TOKEN_FIELDS$, now: int64, ref: int64, result: :ok | :bad_signature | :bad_form }) | (:saved, { ref: int64, result: :ok | :failed }) | (:export_key, { network: string })
+
+# ---- the reply checker (vocabulary/v1.md)
+# a request of a command (vocabulary 1): into "" when absent
+REQ = { name: string, args: List[string, mem(normal)], into: string }
+# what one item the person acts on stands for: kind "link" (to), "button" or "form" (req)
+IREF = { item: int64, kind: string, to: string, req: $REQ$ }
+IREFS = List[$IREF$, mem(normal)]
+# a region of the render as the checker sees it
+RG = { name: string, parent: string, depth: int64 }
+RGS = List[$RG$, mem(normal)]
+# one step to carry out, in order: op is "empty", "title", "language", "keep", "make", "clear", "remove", "item", "fetch",
+# "refresh"; region the region it acts on, name a new region's name, n a number, data text or an item's bytes
+OP = { op: string, region: string, name: string, n: int64, data: string, req: $REQ$ }
+OPS = List[$OP$, mem(normal)]
+# the checker's running state: fail is non-empty when the reply is refused (newer: for a newer vocabulary)
+CST = { regs: $RGS$, ops: $OPS$, refs: $IREFS$, next: int64, autos: int64, count: int64, fail: string, newer: boolean, tied: string }

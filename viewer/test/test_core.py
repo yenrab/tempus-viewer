@@ -18,6 +18,17 @@ def build_drive():
                            "-o", DRIVE])
 
 
+def drive(text, timeout=20, program=None):
+    """runs a driver with these event lines (from a file: the Silica runtime reads stdin too)"""
+    import tempfile
+    with tempfile.NamedTemporaryFile("w", suffix=".events", delete=False) as f:
+        f.write(text)
+    try:
+        return subprocess.run([program or DRIVE, f.name], capture_output=True, text=True, timeout=timeout)
+    finally:
+        os.unlink(f.name)
+
+
 def ev(tag, **keys):
     return enc((A(tag), dict(sorted(keys.items()))))
 
@@ -32,7 +43,7 @@ def run(script, timeout=20):
             lines.append(f"wait {s[1]}")
         else:
             lines.append(s.hex())
-    out = subprocess.run([DRIVE], input="\n".join(lines) + "\n", capture_output=True, text=True, timeout=timeout)
+    out = drive("\n".join(lines) + "\n", timeout)
     cmds, code = [], None
     for ln in out.stdout.splitlines():
         if ln.startswith("exit "):

@@ -245,6 +245,7 @@ final class Store: ObservableObject {
 /// written atomically.
 enum Persist {
     static var dir: URL {
+        if let d = DevHooks.env["VIEWER_STATE_DIR"] { return URL(fileURLWithPath: d, isDirectory: true) }
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         return base.appendingPathComponent(Bundle.main.bundleIdentifier ?? "com.example.tempus-viewer", isDirectory: true)
             .appendingPathComponent("stored", isDirectory: true)

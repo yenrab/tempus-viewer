@@ -92,13 +92,20 @@ final class HostNetworks {
         case "forget_network":
             guard let id = m["network"]?.text else { return true }
             configs[id] = nil
-            Keychain.delete(network: id)
+            Seeds.delete(network: id)
         case "make_key":
             guard let ref = m["ref"]?.intValue, let id = m["network"]?.text else { return true }
             makeKey(ref: ref, network: id)
         case "check_token":
             guard let ref = m["ref"]?.intValue, let id = m["network"]?.text, let token = m["token"]?.bytes else { return true }
             checkToken(ref: ref, network: id, token: token)
+        case "request":
+            guard let req = m["req"]?.intValue, let id = m["network"]?.text, let host = m["host"]?.text,
+                  let port = m["port"]?.intValue, let name = m["name"]?.text else { return true }
+            Requests.shared.start(req: req, config: configs[id], network: id, host: host, port: Int(port), name: name,
+                                  args: (m["args"]?.items ?? []).compactMap(\.bytes))
+        case "cancel":
+            if let req = m["req"]?.intValue { Requests.shared.cancel(req) }
         case "write_file":
             guard let ref = m["ref"]?.intValue, let data = m["data"]?.bytes else { return true }
             save(ref: ref, suggested: m["suggested"]?.text ?? "file", data: data)
@@ -115,7 +122,7 @@ final class HostNetworks {
         do {
             let seed = try randomBytes(32)
             let pub = try SigningKey(seed: seed).pub
-            guard Keychain.store(seed: seed, network: network) else {
+            guard Seeds.store(seed, network: network) else {
                 Store.shared.notice = "The key could not be kept in the Keychain, so the network was not added."
                 return
             }

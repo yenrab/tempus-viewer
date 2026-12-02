@@ -25,7 +25,7 @@ fn none_pends() -> $PENDS$ {
 
 fn empty_nw() -> $NW$ { { list: none_nets(), pend: none_pends(), ref: 0, now: 0 } }
 
-fn with_nw(st: $CS$, nw: $NW$) -> $CS$ { { n: st.n, tabs: st.tabs, nets: st.nets, nw: nw } }
+fn with_nw(st: $CS$, nw: $NW$) -> $CS$ { { n: st.n, ts: st.ts, nw: nw } }
 
 fn cons_net(x: $NET$, l: $NETS$) -> $NETS$ {
     sequence proc[mem(normal)]
@@ -193,7 +193,7 @@ fn views(l: $NETS$) -> $NETVS$ {
     sequence proc[mem(normal)]
         out: $NETVS$ <- case l of {
             []: $NETS$ -> empty[$NETV$, mem(normal)]();
-            [h: $NET$, t: $NETS$] -> prepend[$NETV$, mem(normal)]({ id: h.id, name: h.name, hosts: vw_files@peer_keys(h.bridges) }, views(t))
+            [h: $NET$, t: $NETS$] -> prepend[$NETV$, mem(normal)]({ id: h.id, name: h.name, hosts: vw_files@peer_keys(h.bridges), ready: h.token != "" and not h.renew }, views(t))
         }
     produces pure out end
 }

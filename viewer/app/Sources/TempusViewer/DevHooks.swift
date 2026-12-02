@@ -10,6 +10,8 @@
 //   VIEWER_SAVE_DIR=dir        a file the core asks to save is written into dir, with no panel
 //   VIEWER_EXPORT=network      after the imports, the key of this network is exported
 //   VIEWER_NETWORKS=1          the network list window is opened at launch
+//   VIEWER_STATE_DIR=dir       what the core keeps is kept in dir instead of Application Support (a separate test state)
+//   VIEWER_TEST_KEYS=dir       TEST: seeds are kept as files in dir instead of the Keychain (Requests.swift, Seeds)
 import AppKit
 
 enum DevHooks {

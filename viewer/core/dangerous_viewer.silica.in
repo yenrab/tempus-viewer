@@ -23,6 +23,7 @@ use vw_etf;
 use vw_address;
 use vw_send;
 use vw_networks;
+use vw_tabs;
 
 impl ViewerRootSup for Supervisor;
 
@@ -78,7 +79,7 @@ fn poller(msg: string, st: $CS$) -> (:no_reply, $CS$) {
         _: boolean <- case go of { true -> cast_registered(:pump, "alive" impl ActorMessage {}); false -> true };
         _: boolean <- case go or st.n == 0 of { true -> cast(self(), "poll" impl ActorMessage {}); false -> true }
     produces
-        pure (:no_reply, { n: 1, tabs: st.tabs, nets: st.nets, nw: st.nw })
+        pure (:no_reply, { n: 1, ts: st.ts, nw: st.nw })
     end
 }
 
@@ -90,7 +91,7 @@ fn pump(msg: string, st: $CS$) -> (:no_reply, $CS$) {
                 _: boolean <- cast_dangerous_registered(:dangerous_poller, "kick" impl ActorMessage {});
                 _: timer_ref <- send_after(300, self(), "tick" impl ActorMessage {})
             produces
-                pure (:no_reply, { n: 1, tabs: st.tabs, nets: st.nets, nw: st.nw })
+                pure (:no_reply, { n: 1, ts: st.ts, nw: st.nw })
             end
         };
         false -> case st.n == 0 of {
@@ -98,7 +99,7 @@ fn pump(msg: string, st: $CS$) -> (:no_reply, $CS$) {
                 sequence proc[concurrency]
                     _: timer_ref <- send_after(0, self(), "tick" impl ActorMessage {})
                 produces
-                    pure (:no_reply, { n: 1, tabs: st.tabs, nets: st.nets, nw: st.nw })
+                    pure (:no_reply, { n: 1, ts: st.ts, nw: st.nw })
                 end
             };
             false -> (:no_reply, st)
@@ -111,7 +112,7 @@ fn pump(msg: string, st: $CS$) -> (:no_reply, $CS$) {
 fn owner(tag: string) -> string {
     case tag == "start" or tag == "file" or tag == "confirm" or tag == "rename" or tag == "remove_network" or tag == "key_made" or tag == "token_checked" or tag == "saved" or tag == "export_key" of {
         true -> "networks";
-        false -> case tag == "tab_opened" or tag == "tab_closed" or tag == "address" or tag == "resync" of {
+        false -> case tag == "tab_opened" or tag == "tab_closed" or tag == "address" or tag == "resync" or tag == "outcome" of {
             true -> "tabs";
             false -> case tag == "quit" of { true -> "quit"; false -> "" }
         }
@@ -127,92 +128,12 @@ fn router(msg: string, st: $CS$) -> (:no_reply, $CS$) {
             false -> case who == "quit" of { true -> post(cmd_core_stopping()); false -> true }
         }
     };
-    (:no_reply, { n: st.n + 1, tabs: st.tabs, nets: st.nets, nw: st.nw })
-}
-
-// ---- the tabs
-
-fn tabs_event(msg: string) -> (:ok, $TABS_EV$) | (:rejected, atom) {
-    sequence proc[mem(normal), transport]
-        r: (:ok, $TABS_EV$) | (:rejected, atom) <- decode((:etf), msg, { max_bytes: 1048576, max_depth: 64 })
-    produces pure r end
-}
-
-fn tab_add(t: $TAB$, l: $TABS$) -> $TABS$ {
-    sequence proc[mem(normal)]
-        r: $TABS$ <- prepend[$TAB$, mem(normal)](t, l)
-    produces pure r end
-}
-
-fn tabs_without(l: $TABS$, tab: int64) -> $TABS$ {
-    case l of {
-        []: $TABS$ -> l;
-        [h: $TAB$, rest: $TABS$] -> case h.tab == tab of {
-            true -> tabs_without(rest, tab);
-            false -> tab_add(h, tabs_without(rest, tab))
-        }
-    }
-}
-
-fn hosts_have(l: List[string, mem(normal)], key: string) -> boolean {
-    case l of {
-        []: List[string, mem(normal)] -> false;
-        [h: string, rest: List[string, mem(normal)]] -> case h == key of { true -> true; false -> hosts_have(rest, key) }
-    }
-}
-
-// the id of the added network one of whose bridges is host:port, or ""
-fn network_of(nets: $NETVS$, key: string) -> string {
-    case nets of {
-        []: $NETVS$ -> "";
-        [h: $NETV$, rest: $NETVS$] -> case hosts_have(h.hosts, key) of { true -> h.id; false -> network_of(rest, key) }
-    }
-}
-
-fn net_name(nets: $NETVS$, id: string) -> string {
-    case nets of {
-        []: $NETVS$ -> id;
-        [h: $NETV$, rest: $NETVS$] -> case h.id == id of { true -> h.name; false -> net_name(rest, id) }
-    }
-}
-
-fn go_to(st: $CS$, tab: int64, text: string) -> $CS$ {
-    a: $ADDR$ <- vw_address@parse(text, default_port());
-    net: string <- case a.ok of {
-        true -> network_of(st.nets, concat(concat(a.host, ":"), vw_etf@num(a.port)));
-        false -> ""
-    };
-    _: boolean <- case a.ok of {
-        false -> post(cmd_notice(tab, a.why));
-        true -> case net == "" of {
-            true -> post(cmd_notice(tab, concat(concat("No network you have added has a bridge at ", a.host), ". Add the network with File > Import Network or Pass, then try again.")));
-            false -> post(cmd_notice(tab, concat(concat("This address is on the network “", net_name(st.nets, net)), "”. Requests are not built yet (phase 1, milestone 3).")))
-        }
-    };
-    st
-}
-
-fn tabs(msg: string, st: $CS$) -> (:no_reply, $CS$) {
-    case tabs_event(msg) of {
-        (:ok, (:tab_opened, o: { ref: int64, tab: int64, window: int64 })) ->
-            (:no_reply, { n: st.n, tabs: tab_add({ tab: o.tab, window: o.window, address: "" }, tabs_without(st.tabs, o.tab)), nets: st.nets, nw: st.nw });
-        (:ok, (:tab_closed, c: { tab: int64 })) ->
-            (:no_reply, { n: st.n, tabs: tabs_without(st.tabs, c.tab), nets: st.nets, nw: st.nw });
-        (:ok, (:address, a: { tab: int64, text: string })) -> (:no_reply, go_to(st, a.tab, a.text));
-        (:ok, (:resync, r: {})) -> (:no_reply, st);
-        (:ok, (:nets, v: { list: $NETVS$ })) -> (:no_reply, { n: st.n, tabs: st.tabs, nets: v.list, nw: st.nw });
-        (:rejected, why: atom) -> (:no_reply, st)
-    }
+    (:no_reply, { n: st.n + 1, ts: st.ts, nw: st.nw })
 }
 
 // ---- the root supervisor
 
-fn empty_state() -> $CS$ {
-    sequence proc[mem(normal)]
-        t: $TABS$ <- empty[$TAB$, mem(normal)]();
-        nv: $NETVS$ <- empty[$NETV$, mem(normal)]()
-    produces pure { n: 0, tabs: t, nets: nv, nw: vw_networks@empty_nw() } end
-}
+fn empty_state() -> $CS$ { { n: 0, ts: vw_tabs@empty_ts(), nw: vw_networks@empty_nw() } }
 
 fn init(initial_state: $CS$) -> ($FLAGS$, List[$SPEC$, mem(normal)]) {
     sequence proc[mem(normal)]
@@ -222,7 +143,7 @@ fn init(initial_state: $CS$) -> ($FLAGS$, List[$SPEC$, mem(normal)]) {
             { id: :dangerous_poster, agent_type: :worker, initial_state: z, behavior: poster, restart: :permanent, shutdown: 0, flavor: :dangerous, state_policy: state_policy(:keep_state_area) },
             { id: :router, agent_type: :worker, initial_state: z, behavior: router, restart: :permanent, shutdown: 0, flavor: :plain, state_policy: state_policy(:keep_state_area) },
             { id: :networks, agent_type: :worker, initial_state: z, behavior: vw_networks@networks, restart: :permanent, shutdown: 0, flavor: :plain, state_policy: state_policy(:keep_state_area) },
-            { id: :tabs, agent_type: :worker, initial_state: z, behavior: tabs, restart: :permanent, shutdown: 0, flavor: :plain, state_policy: state_policy(:keep_state_area) },
+            { id: :tabs, agent_type: :worker, initial_state: z, behavior: vw_tabs@tabs, restart: :permanent, shutdown: 0, flavor: :plain, state_policy: state_policy(:keep_state_area) },
             { id: :pump, agent_type: :worker, initial_state: z, behavior: pump, restart: :permanent, shutdown: 0, flavor: :plain, state_policy: state_policy(:keep_state_area) },
             { id: :dangerous_poller, agent_type: :worker, initial_state: z, behavior: poller, restart: :permanent, shutdown: 0, flavor: :dangerous, state_policy: state_policy(:keep_state_area) }
         ]

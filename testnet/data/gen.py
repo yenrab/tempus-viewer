@@ -179,7 +179,8 @@ def case(name, term, verdict, why, raw=None, tied_to=None):
 okc = [v.vocabulary()]
 case("minimal", okc, "accept", "a reply that only states its version")
 case("every_display_command", REPLIES["docs_intro"]["commands"], "accept", "headings, runs, lists, quotation, rule, preformatted")
-case("form_and_table", REPLIES["search"]["commands"] + REPLIES["nodes_table"]["commands"][1:], "accept", "a form with three field kinds and a table")
+# nodes_table is a reply tied to region "table"; joined to a first reply, the region must be made first (5.2, fixed 2026-12-02)
+case("form_and_table", REPLIES["search"]["commands"] + [v.region("main", "table")] + REPLIES["nodes_table"]["commands"][1:], "accept", "a form with three field kinds and a table")
 case("exact_text_limit", okc + [v.paragraph("main", "x" * LIMITS["text"])], "accept", "text of exactly 64 KB, the limit")
 case("exact_command_limit", okc + [v.rule("main")] * (LIMITS["commands"] - 1), "accept", "exactly 2000 commands, the limit")
 def nest(d):

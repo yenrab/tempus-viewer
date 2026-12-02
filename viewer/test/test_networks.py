@@ -94,7 +94,7 @@ def main():
     lst = last_list(cmds)
     check("the list shows it as needing a pass", lst and lst[0]["state"] == "needs_pass" and lst[0]["name"] == b"TEMPUS test network" and lst[0]["pub"] == PUB, lst)
     check("a notice says what comes next", any("needs a pass" in n for n in notices(cmds)), notices(cmds))
-    check("the tabs learn the network's bridges", any("on the network" in n for n in notices(cmds)), notices(cmds))
+    check("the tabs learn the network's bridges (and that it has no pass yet)", any("has no valid pass" in n for n in notices(cmds)), notices(cmds))
     kept = stores[0]["value"] if stores else b""
 
     # ---- importing a pass

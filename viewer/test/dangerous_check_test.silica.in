@@ -1,0 +1,110 @@
+// TEST ONLY: runs the reply checker (vw_check) on replies given through the C layer, for test_check.py. Each event is
+// {check, #{data => Reply, tied => Region, regions => [#{name, parent}]}}; each answer is
+// {checked, #{fail, newer, ops => [#{op, region, name, n, tag, text}], count}}, where tag is an item's tag and text a note's.
+module dangerous_check_test;
+
+use vw_etf;
+use vw_term;
+use vw_check;
+
+wrapper_meta "dangerous_exposure_source/host/viewer_host_wrapper.meta";
+
+foreign c_wrapper "viewer_next_event"
+fn next_event_raw() -> { tag: int64, text_ptr: uint8, text_len: uint64, error_code: int64 };
+
+foreign c_wrapper "viewer_post"
+fn post_raw(text_ptr: uint8, text_len: uint64) -> { tag: int64, text_ptr: uint8, text_len: uint64, error_code: int64 };
+
+fn ev_of(b: string) -> (:ok, (:check, { data: string, regions: List[{ name: string, parent: string }, mem(normal)], tied: string }) | (:quit, {})) | (:rejected, atom) {
+    sequence proc[mem(normal), transport]
+        r: (:ok, (:check, { data: string, regions: List[{ name: string, parent: string }, mem(normal)], tied: string }) | (:quit, {})) | (:rejected, atom) <- decode((:etf), b, { max_bytes: 1048576, max_depth: 64 })
+    produces pure r end
+}
+
+// main is depth 0: 32 regions nested inside main is the limit (vocabulary 2.8, the generator's count)
+fn depth_of(l: List[{ name: string, parent: string }, mem(normal)], name: string, k: int64) -> int64 {
+    case name == "" or name == "main" or k > 64 of {
+        true -> 0;
+        false -> 1 + depth_of(l, parent_of(l, name), k + 1)
+    }
+}
+
+fn parent_of(l: List[{ name: string, parent: string }, mem(normal)], name: string) -> string {
+    case l of {
+        []: List[{ name: string, parent: string }, mem(normal)] -> "";
+        [h: { name: string, parent: string }, t: List[{ name: string, parent: string }, mem(normal)]] -> case h.name == name of { true -> h.parent; false -> parent_of(t, name) }
+    }
+}
+
+fn rgs(all: List[{ name: string, parent: string }, mem(normal)], l: List[{ name: string, parent: string }, mem(normal)]) -> $RGS$ {
+    case l of {
+        []: List[{ name: string, parent: string }, mem(normal)] -> vw_check@none_rgs();
+        [h: { name: string, parent: string }, t: List[{ name: string, parent: string }, mem(normal)]] ->
+            vw_check@cons_rg({ name: h.name, parent: h.parent, depth: depth_of(all, h.name, 0) }, rgs(all, t))
+    }
+}
+
+fn item_tag(d: string) -> string {
+    case length_bytes(d) > 3 of { true -> vw_term@atm(d, 2); false -> "" }
+}
+
+fn note_text(d: string) -> string {
+    case item_tag(d) == "note" of {
+        true -> vw_term@bval(d, vw_term@map_get(d, vw_term@skip(d, 2, 0, 64, true), "text"));
+        false -> ""
+    }
+}
+
+fn w_ops(l: $OPS$, n: int64, acc: string) -> string {
+    case l of {
+        []: $OPS$ -> vw_etf@w_list(n, acc);
+        [h: $OP$, t: $OPS$] -> {
+            tag: string <- case h.op == "item" of { true -> item_tag(h.data); false -> "" };
+            m: string <- vw_etf@w_map(6, concat(concat(concat(concat(concat(
+                vw_etf@w_pair("n", vw_etf@w_int(h.n)), vw_etf@w_pair("name", vw_etf@w_bin(h.name))), vw_etf@w_pair("op", vw_etf@w_bin(h.op))),
+                vw_etf@w_pair("region", vw_etf@w_bin(h.region))), vw_etf@w_pair("tag", vw_etf@w_bin(tag))), vw_etf@w_pair("text", vw_etf@w_bin(case h.op == "item" of { true -> note_text(h.data); false -> "" }))));
+            w_ops(t, n + 1, concat(acc, m))
+        }
+    }
+}
+
+fn answer(c: $CST$) -> string {
+    vw_etf@msg("checked", vw_etf@w_map(4, concat(concat(concat(vw_etf@w_pair("count", vw_etf@w_int(c.count)), vw_etf@w_pair("fail", vw_etf@w_bin(c.fail))), vw_etf@w_pair("newer", vw_etf@w_bool(c.newer))), vw_etf@w_pair("ops", w_ops(c.ops, 0, "")))))
+}
+
+fn handle(ev: string) -> string {
+    case ev_of(ev) of {
+        (:ok, (:check, k: { data: string, regions: List[{ name: string, parent: string }, mem(normal)], tied: string })) ->
+            answer(vw_check@check(k.data, k.tied, rgs(k.regions, k.regions), 1, 0, 1));
+        (:ok, (:quit, q: {})) -> "quit";
+        (:rejected, why: atom) -> vw_etf@msg("rejected", vw_etf@w_map(2, concat(vw_etf@w_pair("length", vw_etf@w_int(length_bytes(ev))), vw_etf@w_pair("why", vw_etf@w_bin(atom_name(why))))))
+    }
+}
+
+fn worker(msg: string, n: int64) -> (:no_reply, int64) {
+    sequence proc[external_danger, concurrency]
+        ev: string <- next_event_raw();
+        out: string <- case length_bytes(ev) > 0 of { true -> handle(ev); false -> "" };
+        _: string <- case length_bytes(out) > 4 of { true -> post_raw(out); false -> "" };
+        _: boolean <- case out == "quit" of { true -> cast_exit(0); false -> cast(self(), "go" impl ActorMessage {}) }
+    produces pure (:no_reply, n + 1) end
+}
+
+fn region_dump_limit() -> int64 { 0 }
+
+fn reporter(report: string, n: int64) -> (:no_reply, int64) {
+    sequence proc[concurrency, device_io]
+        _: atom <- println_stderr(report);
+        _: boolean <- cast_exit(70)
+    produces pure (:no_reply, n + 1) end
+}
+
+fn main() -> int64 {
+    sequence proc[concurrency, device_io]
+        r: actor_ref <- spawn(0, reporter, stack_policy(0, :keep_last_message), state_policy(:keep_state_area));
+        _: atom <- register_failure_reporter(r);
+        w: dangerous_actor_ref <- spawn_dangerous(0, worker, stack_policy(0, :keep_last_message), state_policy(:keep_state_area));
+        _: boolean <- cast(w, "go" impl ActorMessage {});
+        code: int64 <- wait_for_exit()
+    produces pure code end
+}

@@ -1,0 +1,988 @@
+// The reply checker (requirement 6.1, vocabulary/v1.md sections 2 to 7), walking the reply's bytes by position (OI-28).
+//
+// A reply is checked whole before anything is carried out: check/5 returns the steps to carry out ($OP$, in order) or
+// a refusal of the whole reply. A check that depends on state (does region x exist? is it inside the region this reply
+// may touch?) is made against the display as it would be after the earlier commands of the same reply (section 3).
+// Each display command becomes an item in the host's form (host-interface 6.2): the command without `into`, written
+// again canonically, with `item` numbers in place of addresses and requests; $IREF$ records what each item stands for.
+//
+// Verdicts (section 3): accept; use_fallback; skip_with_note and refuse_command put a note item where the command would
+// have gone; refuse_reply sets `fail` (and `newer` for a newer vocabulary), and nothing is carried out.
+module vw_check;
+use vw_etf;
+use vw_term;
+use vw_address;
+
+export check/6;
+export none_req/0;
+export none_rgs/0;
+export cons_rg/2;
+export none_ops/0;
+export none_refs/0;
+
+// ---- limits (requirement 11; configuration values, the starting values here)
+
+fn commands_max() -> int64 { 2000 }
+fn depth_max() -> int64 { 32 }
+fn text_max() -> int64 { 65536 }
+fn autos_max() -> int64 { 20 }
+fn keep_max() -> int64 { 86400 }
+fn refresh_min() -> int64 { 5 }
+fn term_depth_max() -> int64 { 64 }
+
+// ---- lists
+
+fn none_req() -> $REQ$ { { name: "", args: vw_etf@none_s(), into: "" } }
+
+fn none_rgs() -> $RGS$ {
+    sequence proc[mem(normal)]
+        e: $RGS$ <- empty[$RG$, mem(normal)]()
+    produces pure e end
+}
+fn cons_rg(x: $RG$, l: $RGS$) -> $RGS$ {
+    sequence proc[mem(normal)]
+        r: $RGS$ <- prepend[$RG$, mem(normal)](x, l)
+    produces pure r end
+}
+fn none_ops() -> $OPS$ {
+    sequence proc[mem(normal)]
+        e: $OPS$ <- empty[$OP$, mem(normal)]()
+    produces pure e end
+}
+fn cons_op(x: $OP$, l: $OPS$) -> $OPS$ {
+    sequence proc[mem(normal)]
+        r: $OPS$ <- prepend[$OP$, mem(normal)](x, l)
+    produces pure r end
+}
+fn rev_ops(l: $OPS$, acc: $OPS$) -> $OPS$ {
+    case l of {
+        []: $OPS$ -> acc;
+        [h: $OP$, t: $OPS$] -> rev_ops(t, cons_op(h, acc))
+    }
+}
+fn none_refs() -> $IREFS$ {
+    sequence proc[mem(normal)]
+        e: $IREFS$ <- empty[$IREF$, mem(normal)]()
+    produces pure e end
+}
+fn cons_ref(x: $IREF$, l: $IREFS$) -> $IREFS$ {
+    sequence proc[mem(normal)]
+        r: $IREFS$ <- prepend[$IREF$, mem(normal)](x, l)
+    produces pure r end
+}
+
+// ---- regions as the checker sees them
+
+fn rg_find(l: $RGS$, name: string) -> $RG$ {
+    case l of {
+        []: $RGS$ -> { name: "", parent: "", depth: 0 };
+        [h: $RG$, t: $RGS$] -> case h.name == name of { true -> h; false -> rg_find(t, name) }
+    }
+}
+
+// whether region `name` is `anc` or inside it
+fn under(l: $RGS$, name: string, anc: string) -> boolean { under_n(l, name, anc, 0) }
+
+fn under_n(l: $RGS$, name: string, anc: string, k: int64) -> boolean {
+    case name == anc of {
+        true -> true;
+        false -> case name == "" or k > 64 of {
+            true -> false;
+            false -> under_n(l, rg_find(l, name).parent, anc, k + 1)
+        }
+    }
+}
+
+// the regions without `name`'s descendants (and without `name` itself unless keep)
+fn rg_cut(l: $RGS$, name: string, keep: boolean) -> $RGS$ { rg_cut_in(l, l, name, keep) }
+
+fn rg_cut_in(all: $RGS$, l: $RGS$, name: string, keep: boolean) -> $RGS$ {
+    case l of {
+        []: $RGS$ -> l;
+        [h: $RG$, t: $RGS$] -> {
+            gone: boolean <- under(all, h.name, name) and not (keep and h.name == name);
+            rest: $RGS$ <- rg_cut_in(all, t, name, keep);
+            case gone of { true -> rest; false -> cons_rg(h, rest) }
+        }
+    }
+}
+
+// ---- the running state
+
+fn with_ops(c: $CST$, op: $OP$) -> $CST$ {
+    { regs: c.regs, ops: cons_op(op, c.ops), refs: c.refs, next: c.next, autos: c.autos, count: c.count, fail: c.fail, newer: c.newer, tied: c.tied }
+}
+
+fn failed(c: $CST$, why: string) -> $CST$ {
+    case c.fail != "" of {
+        true -> c;
+        false -> { regs: c.regs, ops: c.ops, refs: c.refs, next: c.next, autos: c.autos, count: c.count, fail: why, newer: c.newer, tied: c.tied }
+    }
+}
+
+fn op_of(op: string, rgn: string, name: string, n: int64, data: string) -> $OP$ {
+    { op: op, region: rgn, name: name, n: n, data: data, req: none_req() }
+}
+
+fn put_item(c: $CST$, rgn: string, item: string) -> $CST$ { with_ops(c, op_of("item", rgn, "", 0, item)) }
+
+// where a note about a command goes: its rgn when that exists and may be touched, else the rgn the reply is tied
+// to, else main
+fn note_at(c: $CST$, rgn: string) -> string {
+    good: boolean <- rgn != "" and rg_find(c.regs, rgn).name != "" and (c.tied == "" or under(c.regs, rgn, c.tied));
+    case good of { true -> rgn; false -> case c.tied == "" of { true -> "main"; false -> c.tied } }
+}
+
+fn note_item(text: string) -> string {
+    vw_etf@w_tuple2(vw_etf@w_atom("note"), vw_etf@w_map(1, vw_etf@w_pair("text", vw_etf@w_bin(text))))
+}
+
+fn refuse_cmd(c: $CST$, rgn: string, why: string) -> $CST$ {
+    put_item(c, note_at(c, rgn), note_item(concat("Something here could not be shown: ", why)))
+}
+
+fn skip_note(c: $CST$, rgn: string) -> $CST$ {
+    put_item(c, note_at(c, rgn), note_item("Something was left out: this viewer does not know how to show it."))
+}
+
+// ---- reading values (st: 0 good, 1 absent, 2 bad (refuses the command), 3 over a limit (refuses the reply))
+
+fn tx(b: string, m: int64, key: string) -> { st: int64, v: string } {
+    p: int64 <- vw_term@map_get(b, m, key);
+    text_at(b, p)
+}
+
+fn text_at(b: string, p: int64) -> { st: int64, v: string } {
+    case p < 0 of {
+        true -> { st: 1, v: "" };
+        false -> case vw_term@bin_ok(b, p) of {
+            false -> { st: 2, v: "" };
+            true -> {
+                v: string <- vw_term@bval(b, p);
+                case length_bytes(v) > text_max() of {
+                    true -> { st: 3, v: "" };
+                    false -> case vw_term@utf8_ok(v) of { true -> { st: 0, v: v }; false -> { st: 2, v: "" } }
+                }
+            }
+        }
+    }
+}
+
+// an optional text key: absent and empty are the same (rule 2.7)
+fn opt_tx(b: string, m: int64, key: string) -> { st: int64, v: string } {
+    r: { st: int64, v: string } <- tx(b, m, key);
+    case r.st == 1 of { true -> { st: 0, v: "" }; false -> r }
+}
+
+fn num_of(b: string, m: int64, key: string) -> { st: int64, n: int64 } {
+    p: int64 <- vw_term@map_get(b, m, key);
+    case p < 0 of {
+        true -> { st: 1, n: 0 };
+        false -> case vw_term@int_ok(b, p) of { true -> { st: 0, n: vw_term@ival(b, p) }; false -> { st: 2, n: 0 } }
+    }
+}
+
+fn bool_of(b: string, m: int64, key: string, dflt: boolean) -> { st: int64, v: boolean } {
+    p: int64 <- vw_term@map_get(b, m, key);
+    case p < 0 of {
+        true -> { st: 0, v: dflt };
+        false -> case vw_term@is_atom(b, p) and (vw_term@atm(b, p) == "true" or vw_term@atm(b, p) == "false") of {
+            true -> { st: 0, v: vw_term@atm(b, p) == "true" };
+            false -> { st: 2, v: false }
+        }
+    }
+}
+
+fn name_ok(s: string) -> boolean { length_bytes(s) >= 1 and length_bytes(s) <= 64 }
+
+fn reqname_ok(s: string) -> boolean { name_ok(s) and reqchars(s, 0, length_bytes(s)) }
+
+fn reqchars(s: string, i: int64, n: int64) -> boolean {
+    case i >= n of {
+        true -> true;
+        false -> {
+            x: int64 <- vw_etf@at(s, i);
+            ((x >= 97 and x <= 122) or (x >= 48 and x <= 57) or x == 95) and reqchars(s, i + 1, n)
+        }
+    }
+}
+
+// a request (section 1): #{name => Name, args => [Text], into => Name (optional)}
+fn request_at(b: string, p: int64) -> { st: int64, why: string, req: $REQ$ } {
+    case p < 0 or vw_term@tag_at(b, p) != 116 of {
+        true -> { st: 2, why: "a request is not a map.", req: none_req() };
+        false -> {
+            nm: { st: int64, v: string } <- tx(b, p, "name");
+            ap: int64 <- vw_term@map_get(b, p, "args");
+            into: { st: int64, v: string } <- opt_tx(b, p, "into");
+            args: { st: int64, l: List[string, mem(normal)] } <- case ap < 0 of {
+                true -> { st: 2, l: vw_etf@none_s() };
+                false -> texts(b, ap)
+            };
+            case nm.st == 3 or args.st == 3 or into.st == 3 of {
+                true -> { st: 3, why: "", req: none_req() };
+                false -> case nm.st != 0 or not reqname_ok(nm.v) of {
+                    true -> { st: 2, why: "a request's name is not 1 to 64 characters of a-z, 0-9 and _.", req: none_req() };
+                    false -> case args.st != 0 of {
+                        true -> { st: 2, why: "a request's arguments are not a list of text.", req: none_req() };
+                        false -> case into.st != 0 or (into.v != "" and not name_ok(into.v)) of {
+                            true -> { st: 2, why: "a request's into is not a region name.", req: none_req() };
+                            false -> { st: 0, why: "", req: { name: nm.v, args: args.l, into: into.v } }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// a list of text, in order
+fn texts(b: string, p: int64) -> { st: int64, l: List[string, mem(normal)] } {
+    n: int64 <- vw_term@list_count(b, p);
+    case n < 0 or vw_term@tag_at(b, p) == 107 of {
+        true -> { st: 2, l: vw_etf@none_s() };
+        false -> case n == 0 of {
+            true -> { st: 0, l: vw_etf@none_s() };
+            false -> texts_from(b, vw_term@list_first(b, p), n, vw_etf@none_s())
+        }
+    }
+}
+
+fn texts_from(b: string, p: int64, n: int64, acc: List[string, mem(normal)]) -> { st: int64, l: List[string, mem(normal)] } {
+    case n <= 0 of {
+        true -> { st: 0, l: vw_etf@rev_s(acc) };
+        false -> {
+            t: { st: int64, v: string } <- text_at(b, p);
+            case t.st != 0 of {
+                true -> { st: case t.st == 3 of { true -> 3; false -> 2 }, l: acc };
+                false -> texts_from(b, vw_term@skip(b, p, 0, term_depth_max(), true), n - 1, vw_etf@cons_s(t.v, acc))
+            }
+        }
+    }
+}
+
+// ---- writing items (host-interface 6.2)
+
+fn w_texts(l: List[string, mem(normal)]) -> string { vw_etf@w_list(vw_etf@len_s(l), w_texts_in(l)) }
+
+fn w_texts_in(l: List[string, mem(normal)]) -> string {
+    case l of {
+        []: List[string, mem(normal)] -> "";
+        [h: string, t: List[string, mem(normal)]] -> concat(vw_etf@w_bin(h), w_texts_in(t))
+    }
+}
+
+fn item2(tag: string, n: int64, pairs: string) -> string { vw_etf@w_tuple2(vw_etf@w_atom(tag), vw_etf@w_map(n, pairs)) }
+
+// ---- runs (5.3): a non-empty list of runs; a link run gets an item number
+
+fn runs_at(b: string, p: int64, c: $CST$) -> { st: int64, why: string, data: string, c: $CST$ } {
+    n: int64 <- vw_term@list_count(b, p);
+    case p < 0 or n < 1 or vw_term@tag_at(b, p) != 108 of {
+        true -> { st: 2, why: "runs are not a non-empty list.", data: "", c: c };
+        false -> runs_from(b, vw_term@list_first(b, p), n, n, "", c)
+    }
+}
+
+fn runs_from(b: string, p: int64, k: int64, total: int64, acc: string, c: $CST$) -> { st: int64, why: string, data: string, c: $CST$ } {
+    case k <= 0 of {
+        true -> { st: 0, why: "", data: vw_etf@w_list(total, acc), c: c };
+        false -> {
+            r: { st: int64, why: string, data: string, c: $CST$ } <- run_at(b, p, c);
+            case r.st != 0 of {
+                true -> r;
+                false -> runs_from(b, vw_term@skip(b, p, 0, term_depth_max(), true), k - 1, total, concat(acc, r.data), r.c)
+            }
+        }
+    }
+}
+
+fn run_at(b: string, p: int64, c: $CST$) -> { st: int64, why: string, data: string, c: $CST$ } {
+    case vw_term@tuple_arity(b, p) != 2 or not vw_term@is_atom(b, vw_term@tuple_first(b, p)) of {
+        true -> { st: 2, why: "a run is not a tagged pair.", data: "", c: c };
+        false -> {
+            tg: string <- vw_term@atm(b, vw_term@tuple_first(b, p));
+            vp: int64 <- vw_term@skip(b, vw_term@tuple_first(b, p), 0, term_depth_max(), true);
+            case tg == "plain" or tg == "emph" or tg == "strong" or tg == "code" of {
+                true -> {
+                    t: { st: int64, v: string } <- text_at(b, vp);
+                    case t.st != 0 of {
+                        true -> { st: t.st, why: "a run's text is not text.", data: "", c: c };
+                        false -> { st: 0, why: "", data: vw_etf@w_tuple2(vw_etf@w_atom(tg), vw_etf@w_bin(t.v)), c: c }
+                    }
+                };
+                false -> case tg == "link" of {
+                    true -> link_run(b, vp, c);
+                    false -> { st: 2, why: "a run of a kind this viewer does not know.", data: "", c: c }
+                }
+            }
+        }
+    }
+}
+
+fn link_run(b: string, m: int64, c: $CST$) -> { st: int64, why: string, data: string, c: $CST$ } {
+    case vw_term@tag_at(b, m) != 116 of {
+        true -> { st: 2, why: "a link run is not a map.", data: "", c: c };
+        false -> {
+            t: { st: int64, v: string } <- tx(b, m, "text");
+            to: { st: int64, v: string } <- tx(b, m, "to");
+            a: $ADDR$ <- vw_address@parse(to.v, 481);
+            case t.st == 3 or to.st == 3 of {
+                true -> { st: 3, why: "", data: "", c: c };
+                false -> case t.st != 0 or length_bytes(t.v) == 0 of {
+                    true -> { st: 2, why: "a link has no text.", data: "", c: c };
+                    false -> case to.st != 0 or not a.ok of {
+                        true -> { st: 2, why: "a link's address is not a full tempus:// address.", data: "", c: c };
+                        false -> {
+                            c2: $CST$ <- add_ref(c, { item: c.next, kind: "link", to: to.v, req: none_req() });
+                            data: string <- vw_etf@w_tuple2(vw_etf@w_atom("link"), vw_etf@w_map(3, concat(concat(vw_etf@w_pair("item", vw_etf@w_int(c.next)), vw_etf@w_pair("text", vw_etf@w_bin(t.v))), vw_etf@w_pair("to", vw_etf@w_bin(to.v)))));
+                            { st: 0, why: "", data: data, c: c2 }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn add_ref(c: $CST$, r: $IREF$) -> $CST$ {
+    { regs: c.regs, ops: c.ops, refs: cons_ref(r, c.refs), next: c.next + 1, autos: c.autos, count: c.count, fail: c.fail, newer: c.newer, tied: c.tied }
+}
+
+// ---- the whole reply
+
+// Checks `b` (131 then the term). tied: the region the reply is tied to, "" for a first reply. regs: the render's regions
+// now (for a first reply, main alone). next: the next item number. autos: automatic requests already sent for the render.
+// newer_only: the viewer's vocabulary version (1).
+fn check(b: string, tied: string, regs: $RGS$, next: int64, autos: int64, version: int64) -> $CST$ {
+    start: $RGS$ <- case tied == "" of { true -> regs; false -> rg_cut(regs, tied, true) };
+    c0: $CST$ <- { regs: start, ops: none_ops(), refs: none_refs(), next: next, autos: autos, count: 0, fail: "", newer: false, tied: tied };
+    c1: $CST$ <- case tied == "" of { true -> c0; false -> with_ops(c0, op_of("empty", tied, "", 0, "")) };
+    c: $CST$ <- whole(b, c1, version);
+    { regs: c.regs, ops: rev_ops(c.ops, none_ops()), refs: c.refs, next: c.next, autos: c.autos, count: c.count, fail: c.fail, newer: c.newer, tied: c.tied }
+}
+
+fn whole(b: string, c: $CST$, version: int64) -> $CST$ {
+    len: int64 <- length_bytes(b);
+    case len < 2 or vw_etf@at(b, 0) != 131 of {
+        true -> failed(c, "not ETF");
+        false -> case vw_term@skip(b, 1, 0, term_depth_max(), true) != len of {
+            true -> failed(c, "not data");
+            false -> {
+                n: int64 <- vw_term@list_count(b, 1);
+                case n < 1 or vw_term@tag_at(b, 1) != 108 of {
+                    true -> failed(c, "not a list of commands");
+                    false -> first_vocabulary(b, vw_term@list_first(b, 1), n, c, version)
+                }
+            }
+        }
+    }
+}
+
+fn first_vocabulary(b: string, p: int64, n: int64, c: $CST$, version: int64) -> $CST$ {
+    tp: int64 <- vw_term@tuple_first(b, p);
+    good: boolean <- vw_term@tuple_arity(b, p) == 2 and vw_term@is_atom(b, tp) and vw_term@atm(b, tp) == "vocabulary";
+    m: int64 <- vw_term@skip(b, tp, 0, term_depth_max(), true);
+    v: { st: int64, n: int64 } <- case good and vw_term@tag_at(b, m) == 116 of { true -> num_of(b, m, "version"); false -> { st: 2, n: 0 } };
+    case not good or v.st != 0 or v.n < 1 of {
+        true -> failed(c, "the first command is not vocabulary");
+        false -> case v.n > version of {
+            true -> { regs: c.regs, ops: c.ops, refs: c.refs, next: c.next, autos: c.autos, count: c.count, fail: "newer", newer: true, tied: c.tied };
+            false -> commands(b, vw_term@skip(b, p, 0, term_depth_max(), true), n - 1, { regs: c.regs, ops: c.ops, refs: c.refs, next: c.next, autos: c.autos, count: 1, fail: c.fail, newer: c.newer, tied: c.tied })
+        }
+    }
+}
+
+fn commands(b: string, p: int64, n: int64, c: $CST$) -> $CST$ {
+    case n <= 0 or c.fail != "" of {
+        true -> c;
+        false -> commands(b, vw_term@skip(b, p, 0, term_depth_max(), true), n - 1, command(b, p, c))
+    }
+}
+
+fn counted(c: $CST$) -> $CST$ {
+    case c.count + 1 > commands_max() of {
+        true -> failed(c, "more commands than the limit");
+        false -> { regs: c.regs, ops: c.ops, refs: c.refs, next: c.next, autos: c.autos, count: c.count + 1, fail: c.fail, newer: c.newer, tied: c.tied }
+    }
+}
+
+fn command(b: string, p: int64, c0: $CST$) -> $CST$ {
+    c: $CST$ <- counted(c0);
+    tp: int64 <- vw_term@tuple_first(b, p);
+    m: int64 <- vw_term@skip(b, tp, 0, term_depth_max(), true);
+    case c.fail != "" of {
+        true -> c;
+        false -> case vw_term@tuple_arity(b, p) != 2 or not vw_term@is_atom(b, tp) or vw_term@tag_at(b, m) != 116 of {
+            true -> failed(c, "an element that is not a command");
+            false -> by_tag(b, vw_term@atm(b, tp), m, c)
+        }
+    }
+}
+
+fn content_tag(t: string) -> boolean {
+    t == "heading" or t == "paragraph" or t == "list" or t == "quotation" or t == "preformatted" or t == "rule" or t == "link_block" or t == "table" or t == "image" or t == "button" or t == "form"
+}
+
+fn by_tag(b: string, t: string, m: int64, c: $CST$) -> $CST$ {
+    case content_tag(t) of {
+        true -> content(b, t, m, c);
+        false -> case t == "vocabulary" or t == "title" or t == "language" or t == "keep" of {
+            true -> about(b, t, m, c);
+            false -> case t == "region" or t == "clear" or t == "remove" of {
+                true -> regions(b, t, m, c);
+                false -> case t == "fetch" or t == "refresh" of {
+                    true -> automatic(b, t, m, c);
+                    false -> unknown(b, m, c)
+                }
+            }
+        }
+    }
+}
+
+// ---- section 4: unknown commands
+
+fn unknown(b: string, m: int64, c: $CST$) -> $CST$ {
+    ip: int64 <- vw_term@map_get(b, m, "into");
+    case ip < 0 of {
+        true -> failed(c, "an unknown action command");
+        false -> {
+            into: { st: int64, v: string } <- text_at(b, ip);
+            region_check: int64 <- into_check(c, into.v);
+            case region_check == 2 of {
+                true -> failed(c, "a command names a region outside the one the reply is tied to");
+                false -> {
+                    fp: int64 <- vw_term@map_get(b, m, "fallback");
+                    case fp >= 0 and into.st == 0 and fallback_ok(b, fp, into.v) of {
+                        true -> commands(b, vw_term@list_first(b, fp), vw_term@list_count(b, fp), c);
+                        false -> skip_note(c, into.v)
+                    }
+                }
+            }
+        }
+    }
+}
+
+// a list of known display commands, each with the same into and no fallback of its own
+fn fallback_ok(b: string, p: int64, into: string) -> boolean {
+    n: int64 <- vw_term@list_count(b, p);
+    n >= 1 and vw_term@tag_at(b, p) == 108 and fallback_each(b, vw_term@list_first(b, p), n, into)
+}
+
+fn fallback_each(b: string, p: int64, n: int64, into: string) -> boolean {
+    case n <= 0 of {
+        true -> true;
+        false -> {
+            tp: int64 <- vw_term@tuple_first(b, p);
+            m: int64 <- vw_term@skip(b, tp, 0, term_depth_max(), true);
+            good: boolean <- vw_term@tuple_arity(b, p) == 2 and vw_term@is_atom(b, tp) and content_tag(vw_term@atm(b, tp)) and vw_term@tag_at(b, m) == 116 and vw_term@map_get(b, m, "fallback") < 0 and tx(b, m, "into").v == into;
+            good and fallback_each(b, vw_term@skip(b, p, 0, term_depth_max(), true), n - 1, into)
+        }
+    }
+}
+
+// 0: the region exists and may be touched; 1: it does not exist (refuses the command); 2: it lies outside the region the
+// reply is tied to (refuses the reply, section 7.2)
+fn into_check(c: $CST$, name: string) -> int64 {
+    r: $RG$ <- rg_find(c.regs, name);
+    case r.name == "" of {
+        true -> 1;
+        false -> case c.tied == "" or under(c.regs, name, c.tied) of { true -> 0; false -> 2 }
+    }
+}
+
+// the common start of a command with `into`: (code, the region): code 0 go on, 1 refused (note added), 2 reply refused
+fn into_of(b: string, m: int64, c: $CST$) -> { code: int64, into: string, c: $CST$ } {
+    i: { st: int64, v: string } <- tx(b, m, "into");
+    case i.st == 3 of {
+        true -> { code: 2, into: "", c: failed(c, "a text over the limit") };
+        false -> case i.st != 0 of {
+            true -> { code: 1, into: "", c: refuse_cmd(c, "", "it names no region to go into.") };
+            false -> {
+                k: int64 <- into_check(c, i.v);
+                case k == 2 of {
+                    true -> { code: 2, into: i.v, c: failed(c, "a command names a region outside the one the reply is tied to") };
+                    false -> case k == 1 of {
+                        true -> { code: 1, into: i.v, c: refuse_cmd(c, "", concat(concat("there is no region “", i.v), "”.")) };
+                        false -> { code: 0, into: i.v, c: c }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// a value that refuses the command (st 2) or the reply (st 3)
+fn bad(c: $CST$, into: string, st: int64, why: string) -> $CST$ {
+    case st == 3 of { true -> failed(c, "a text over the limit"); false -> refuse_cmd(c, into, why) }
+}
+
+// ---- 5.1 about the render
+
+fn about(b: string, t: string, m: int64, c: $CST$) -> $CST$ {
+    case t == "vocabulary" of {
+        true -> c;
+        false -> case t == "title" of {
+            true -> {
+                x: { st: int64, v: string } <- tx(b, m, "text");
+                case c.tied != "" of {
+                    true -> refuse_cmd(c, "", "a title cannot be set by a part of the page.");
+                    false -> case x.st != 0 of {
+                        true -> bad(c, "", x.st, "a title with no text.");
+                        false -> with_ops(c, op_of("title", "", "", 0, x.v))
+                    }
+                }
+            };
+            false -> case t == "language" of {
+                true -> {
+                    x: { st: int64, v: string } <- tx(b, m, "tag");
+                    case x.st != 0 or length_bytes(x.v) < 2 or length_bytes(x.v) > 35 of {
+                        true -> bad(c, "", x.st, "a language tag that is not one.");
+                        false -> with_ops(c, op_of("language", c.tied, "", 0, x.v))
+                    }
+                };
+                false -> {
+                    s: { st: int64, n: int64 } <- num_of(b, m, "seconds");
+                    case s.st != 0 or s.n < 0 of {
+                        true -> refuse_cmd(c, "", "a keep time that is not a number of seconds.");
+                        false -> with_ops(c, op_of("keep", "", "", case s.n > keep_max() of { true -> keep_max(); false -> s.n }, ""))
+                    }
+                }
+            }
+        }
+    }
+}
+
+// ---- 5.2 regions
+
+fn regions(b: string, t: string, m: int64, c: $CST$) -> $CST$ {
+    case t == "region" of {
+        true -> {
+            i: { code: int64, into: string, c: $CST$ } <- into_of(b, m, c);
+            case i.code != 0 of {
+                true -> i.c;
+                false -> {
+                    nm: { st: int64, v: string } <- tx(b, m, "name");
+                    parent: $RG$ <- rg_find(c.regs, i.into);
+                    case nm.st != 0 or not name_ok(nm.v) of {
+                        true -> bad(c, i.into, nm.st, "a region with no name of 1 to 64 bytes.");
+                        false -> case rg_find(c.regs, nm.v).name != "" of {
+                            true -> refuse_cmd(c, i.into, concat(concat("the region name “", nm.v), "” is already used."));
+                            false -> case parent.depth + 1 > depth_max() of {
+                                true -> failed(c, "regions nested deeper than the limit");
+                                false -> {
+                                    c2: $CST$ <- with_ops(c, op_of("make", i.into, nm.v, 0, ""));
+                                    { regs: cons_rg({ name: nm.v, parent: i.into, depth: parent.depth + 1 }, c2.regs), ops: c2.ops, refs: c2.refs, next: c2.next, autos: c2.autos, count: c2.count, fail: c2.fail, newer: c2.newer, tied: c2.tied }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        };
+        false -> {
+            r: { st: int64, v: string } <- tx(b, m, "region");
+            k: int64 <- case r.st == 0 of { true -> into_check(c, r.v); false -> 1 };
+            case r.st == 3 of {
+                true -> failed(c, "a text over the limit");
+                false -> case k == 2 of {
+                    true -> failed(c, "a command names a region outside the one the reply is tied to");
+                    false -> case k == 1 of {
+                        true -> refuse_cmd(c, "", "it names a region that does not exist.");
+                        false -> case t == "clear" of {
+                            true -> {
+                                c2: $CST$ <- with_ops(c, op_of("clear", r.v, "", 0, ""));
+                                { regs: rg_cut(c2.regs, r.v, true), ops: c2.ops, refs: c2.refs, next: c2.next, autos: c2.autos, count: c2.count, fail: c2.fail, newer: c2.newer, tied: c2.tied }
+                            };
+                            false -> case r.v == "main" or r.v == c.tied of {
+                                true -> refuse_cmd(c, r.v, "this region cannot be removed.");
+                                false -> {
+                                    c2: $CST$ <- with_ops(c, op_of("remove", r.v, "", 0, ""));
+                                    { regs: rg_cut(c2.regs, r.v, false), ops: c2.ops, refs: c2.refs, next: c2.next, autos: c2.autos, count: c2.count, fail: c2.fail, newer: c2.newer, tied: c2.tied }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// ---- 5.4 to 6: content
+
+fn content(b: string, t: string, m: int64, c0: $CST$) -> $CST$ {
+    i: { code: int64, into: string, c: $CST$ } <- into_of(b, m, c0);
+    case i.code != 0 of {
+        true -> i.c;
+        false -> content_in(b, t, m, i.into, i.c)
+    }
+}
+
+fn content_in(b: string, t: string, m: int64, into: string, c: $CST$) -> $CST$ {
+    case t == "heading" of {
+        true -> {
+            lv: { st: int64, n: int64 } <- num_of(b, m, "level");
+            x: { st: int64, v: string } <- tx(b, m, "text");
+            case lv.st != 0 or lv.n < 1 or lv.n > 6 of {
+                true -> refuse_cmd(c, into, "a heading level that is not 1 to 6.");
+                false -> case x.st != 0 of {
+                    true -> bad(c, into, x.st, "a heading with no text.");
+                    false -> put_item(c, into, item2("heading", 2, concat(vw_etf@w_pair("level", vw_etf@w_int(lv.n)), vw_etf@w_pair("text", vw_etf@w_bin(x.v)))))
+                }
+            }
+        };
+        false -> case t == "paragraph" of {
+            true -> {
+                r: { st: int64, why: string, data: string, c: $CST$ } <- runs_at(b, vw_term@map_get(b, m, "runs"), c);
+                case r.st != 0 of {
+                    true -> bad(c, into, r.st, r.why);
+                    false -> put_item(r.c, into, item2("paragraph", 1, vw_etf@w_pair("runs", r.data)))
+                }
+            };
+            false -> case t == "list" of {
+                true -> list_cmd(b, m, into, c);
+                false -> case t == "quotation" of {
+                    true -> {
+                        r: { st: int64, why: string, data: string, c: $CST$ } <- runs_at(b, vw_term@map_get(b, m, "runs"), c);
+                        ci: { st: int64, v: string } <- opt_tx(b, m, "cite");
+                        case r.st != 0 of {
+                            true -> bad(c, into, r.st, r.why);
+                            false -> case ci.st != 0 of {
+                                true -> bad(c, into, ci.st, "a quotation's source is not text.");
+                                false -> put_item(r.c, into, item2("quotation", 2, concat(vw_etf@w_pair("cite", vw_etf@w_bin(ci.v)), vw_etf@w_pair("runs", r.data))))
+                            }
+                        }
+                    };
+                    false -> case t == "preformatted" of {
+                        true -> {
+                            x: { st: int64, v: string } <- tx(b, m, "text");
+                            case x.st != 0 of {
+                                true -> bad(c, into, x.st, "preformatted text that is not text.");
+                                false -> put_item(c, into, item2("preformatted", 1, vw_etf@w_pair("text", vw_etf@w_bin(x.v))))
+                            }
+                        };
+                        false -> case t == "rule" of {
+                            true -> put_item(c, into, item2("rule", 0, ""));
+                            false -> case t == "link_block" of {
+                                true -> link_block(b, m, into, c);
+                                false -> case t == "table" of {
+                                    true -> table(b, m, into, c);
+                                    false -> case t == "image" of {
+                                        true -> image(b, m, into, c);
+                                        false -> case t == "button" of {
+                                            true -> button(b, m, into, c);
+                                            false -> form(b, m, into, c)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn list_cmd(b: string, m: int64, into: string, c: $CST$) -> $CST$ {
+    ip: int64 <- vw_term@map_get(b, m, "items");
+    n: int64 <- vw_term@list_count(b, ip);
+    o: { st: int64, v: boolean } <- bool_of(b, m, "ordered", false);
+    case ip < 0 or n < 1 or vw_term@tag_at(b, ip) != 108 of {
+        true -> refuse_cmd(c, into, "a list with no items.");
+        false -> case o.st != 0 of {
+            true -> refuse_cmd(c, into, "a list's ordered is not true or false.");
+            false -> {
+                r: { st: int64, why: string, data: string, c: $CST$ } <- items_from(b, vw_term@list_first(b, ip), n, "", c);
+                case r.st != 0 of {
+                    true -> bad(c, into, r.st, r.why);
+                    false -> put_item(r.c, into, item2("list", 2, concat(vw_etf@w_pair("items", vw_etf@w_list(n, r.data)), vw_etf@w_pair("ordered", vw_etf@w_bool(o.v)))))
+                }
+            }
+        }
+    }
+}
+
+fn items_from(b: string, p: int64, n: int64, acc: string, c: $CST$) -> { st: int64, why: string, data: string, c: $CST$ } {
+    case n <= 0 of {
+        true -> { st: 0, why: "", data: acc, c: c };
+        false -> {
+            r: { st: int64, why: string, data: string, c: $CST$ } <- runs_at(b, p, c);
+            case r.st != 0 of {
+                true -> r;
+                false -> items_from(b, vw_term@skip(b, p, 0, term_depth_max(), true), n - 1, concat(acc, r.data), r.c)
+            }
+        }
+    }
+}
+
+fn link_block(b: string, m: int64, into: string, c: $CST$) -> $CST$ {
+    x: { st: int64, v: string } <- tx(b, m, "text");
+    to: { st: int64, v: string } <- tx(b, m, "to");
+    a: $ADDR$ <- vw_address@parse(to.v, 481);
+    case x.st == 3 or to.st == 3 of {
+        true -> failed(c, "a text over the limit");
+        false -> case x.st != 0 or length_bytes(x.v) == 0 of {
+            true -> refuse_cmd(c, into, "a link with no text.");
+            false -> case to.st != 0 or not a.ok of {
+                true -> refuse_cmd(c, into, "a link's address is not a full tempus:// address.");
+                false -> put_item(add_ref(c, { item: c.next, kind: "link", to: to.v, req: none_req() }), into,
+                                  item2("link_block", 3, concat(concat(vw_etf@w_pair("item", vw_etf@w_int(c.next)), vw_etf@w_pair("text", vw_etf@w_bin(x.v))), vw_etf@w_pair("to", vw_etf@w_bin(to.v)))))
+            }
+        }
+    }
+}
+
+fn table(b: string, m: int64, into: string, c: $CST$) -> $CST$ {
+    cap: { st: int64, v: string } <- tx(b, m, "caption");
+    cp: int64 <- vw_term@map_get(b, m, "columns");
+    rp: int64 <- vw_term@map_get(b, m, "rows");
+    cols: { st: int64, l: List[string, mem(normal)] } <- case cp < 0 of { true -> { st: 2, l: vw_etf@none_s() }; false -> texts(b, cp) };
+    ncol: int64 <- vw_etf@len_s(cols.l);
+    nrow: int64 <- vw_term@list_count(b, rp);
+    case cap.st != 0 or length_bytes(cap.v) == 0 of {
+        true -> bad(c, into, cap.st, "a table with no caption.");
+        false -> case cols.st != 0 or ncol < 1 of {
+            true -> bad(c, into, cols.st, "a table with no columns.");
+            false -> case rp < 0 or nrow < 0 or vw_term@tag_at(b, rp) == 107 of {
+                true -> refuse_cmd(c, into, "a table's rows are not a list.");
+                false -> {
+                    rows: { st: int64, data: string } <- case nrow == 0 of {
+                        true -> { st: 0, data: "" };
+                        false -> rows_from(b, vw_term@list_first(b, rp), nrow, ncol, "")
+                    };
+                    case rows.st != 0 of {
+                        true -> bad(c, into, rows.st, "a table row is not a list of text with a cell for each column.");
+                        false -> put_item(c, into, item2("table", 3, concat(concat(vw_etf@w_pair("caption", vw_etf@w_bin(cap.v)), vw_etf@w_pair("columns", w_texts(cols.l))), vw_etf@w_pair("rows", vw_etf@w_list(nrow, rows.data)))))
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn rows_from(b: string, p: int64, n: int64, ncol: int64, acc: string) -> { st: int64, data: string } {
+    case n <= 0 of {
+        true -> { st: 0, data: acc };
+        false -> {
+            r: { st: int64, l: List[string, mem(normal)] } <- texts(b, p);
+            case r.st != 0 or vw_etf@len_s(r.l) != ncol of {
+                true -> { st: case r.st == 3 of { true -> 3; false -> 2 }, data: "" };
+                false -> rows_from(b, vw_term@skip(b, p, 0, term_depth_max(), true), n - 1, ncol, concat(acc, w_texts(r.l)))
+            }
+        }
+    }
+}
+
+// 6: alt, width, height, and exactly one of data, or source with size. A whole image is carried in the item as `data`
+// (host-interface 12); one in parts is fetched by the tab (milestone 4) and starts `loading`.
+fn image(b: string, m: int64, into: string, c: $CST$) -> $CST$ {
+    alt: { st: int64, v: string } <- tx(b, m, "alt");
+    w: { st: int64, n: int64 } <- num_of(b, m, "width");
+    h: { st: int64, n: int64 } <- num_of(b, m, "height");
+    dp: int64 <- vw_term@map_get(b, m, "data");
+    sp: int64 <- vw_term@map_get(b, m, "source");
+    case alt.st != 0 or length_bytes(alt.v) == 0 of {
+        true -> bad(c, into, alt.st, "an image with no text description.");
+        false -> case w.st != 0 or h.st != 0 or w.n < 1 or w.n > 16384 or h.n < 1 or h.n > 16384 of {
+            true -> refuse_cmd(c, into, "an image's width or height is not 1 to 16384.");
+            false -> case (dp >= 0) == (sp >= 0) of {
+                true -> refuse_cmd(c, into, "an image needs exactly one of data and source.");
+                false -> case dp >= 0 of {
+                    true -> case vw_term@bin_ok(b, dp) of {
+                        false -> refuse_cmd(c, into, "an image's data is not bytes.");
+                        true -> put_item(c, into, image_item(alt.v, w.n, h.n, 0, "ready", vw_term@bval(b, dp)))
+                    };
+                    false -> {
+                        r: { st: int64, why: string, req: $REQ$ } <- request_at(b, sp);
+                        sz: { st: int64, n: int64 } <- num_of(b, m, "size");
+                        case r.st != 0 of {
+                            true -> bad(c, into, r.st, r.why);
+                            false -> case sz.st != 0 or sz.n < 1 of {
+                                true -> refuse_cmd(c, into, "an image's size is not a number of bytes.");
+                                false -> {
+                                    c2: $CST$ <- put_item(add_ref(c, { item: c.next, kind: "image", to: "", req: r.req }), into, image_item(alt.v, w.n, h.n, c.next, "loading", ""));
+                                    with_ops(c2, { op: "image", region: into, name: "", n: sz.n, data: vw_etf@num(c.next), req: r.req })
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn image_item(alt: string, w: int64, h: int64, img: int64, state: string, data: string) -> string {
+    item2("image", 6, concat(concat(concat(concat(concat(vw_etf@w_pair("alt", vw_etf@w_bin(alt)), vw_etf@w_pair("data", vw_etf@w_bin(data))), vw_etf@w_pair("height", vw_etf@w_int(h))), vw_etf@w_pair("image", vw_etf@w_int(img))), vw_etf@w_pair("state", vw_etf@w_atom(state))), vw_etf@w_pair("width", vw_etf@w_int(w))))
+}
+
+fn button(b: string, m: int64, into: string, c: $CST$) -> $CST$ {
+    l: { st: int64, v: string } <- tx(b, m, "label");
+    r: { st: int64, why: string, req: $REQ$ } <- request_at(b, vw_term@map_get(b, m, "request"));
+    case l.st != 0 or length_bytes(l.v) == 0 of {
+        true -> bad(c, into, l.st, "a button with no label.");
+        false -> case r.st != 0 of {
+            true -> bad(c, into, r.st, r.why);
+            false -> put_item(add_ref(c, { item: c.next, kind: "button", to: "", req: r.req }), into,
+                              item2("button", 2, concat(vw_etf@w_pair("item", vw_etf@w_int(c.next)), vw_etf@w_pair("label", vw_etf@w_bin(l.v)))))
+        }
+    }
+}
+
+fn form(b: string, m: int64, into: string, c: $CST$) -> $CST$ {
+    l: { st: int64, v: string } <- tx(b, m, "label");
+    r: { st: int64, why: string, req: $REQ$ } <- request_at(b, vw_term@map_get(b, m, "submit"));
+    fp: int64 <- vw_term@map_get(b, m, "fields");
+    n: int64 <- vw_term@list_count(b, fp);
+    case l.st != 0 or length_bytes(l.v) == 0 of {
+        true -> bad(c, into, l.st, "a form with no label for its submit button.");
+        false -> case r.st != 0 of {
+            true -> bad(c, into, r.st, r.why);
+            false -> case fp < 0 or n < 1 or vw_term@tag_at(b, fp) != 108 of {
+                true -> refuse_cmd(c, into, "a form with no fields.");
+                false -> {
+                    f: { st: int64, why: string, data: string, names: List[string, mem(normal)] } <- fields_from(b, vw_term@list_first(b, fp), n, "", vw_etf@none_s());
+                    case f.st != 0 of {
+                        true -> bad(c, into, f.st, f.why);
+                        false -> put_item(add_ref(c, { item: c.next, kind: "form", to: "", req: r.req }), into,
+                                          item2("form", 3, concat(concat(vw_etf@w_pair("fields", vw_etf@w_list(n, f.data)), vw_etf@w_pair("item", vw_etf@w_int(c.next))), vw_etf@w_pair("label", vw_etf@w_bin(l.v)))))
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn has(l: List[string, mem(normal)], k: string) -> boolean {
+    case l of {
+        []: List[string, mem(normal)] -> false;
+        [h: string, t: List[string, mem(normal)]] -> case h == k of { true -> true; false -> has(t, k) }
+    }
+}
+
+fn fields_from(b: string, p: int64, n: int64, acc: string, names: List[string, mem(normal)]) -> { st: int64, why: string, data: string, names: List[string, mem(normal)] } {
+    case n <= 0 of {
+        true -> { st: 0, why: "", data: acc, names: names };
+        false -> {
+            f: { st: int64, why: string, data: string, name: string } <- field_at(b, p);
+            case f.st != 0 of {
+                true -> { st: f.st, why: f.why, data: "", names: names };
+                false -> case has(names, f.name) of {
+                    true -> { st: 2, why: "two fields of a form have the same name.", data: "", names: names };
+                    false -> fields_from(b, vw_term@skip(b, p, 0, term_depth_max(), true), n - 1, concat(acc, f.data), vw_etf@cons_s(f.name, names))
+                }
+            }
+        }
+    }
+}
+
+fn field_at(b: string, p: int64) -> { st: int64, why: string, data: string, name: string } {
+    tp: int64 <- vw_term@tuple_first(b, p);
+    m: int64 <- vw_term@skip(b, tp, 0, term_depth_max(), true);
+    case vw_term@tuple_arity(b, p) != 2 or not vw_term@is_atom(b, tp) or vw_term@tag_at(b, m) != 116 of {
+        true -> { st: 2, why: "a field is not a tagged map.", data: "", name: "" };
+        false -> {
+            kind: string <- vw_term@atm(b, tp);
+            nm: { st: int64, v: string } <- tx(b, m, "name");
+            lb: { st: int64, v: string } <- tx(b, m, "label");
+            case nm.st != 0 or not name_ok(nm.v) of {
+                true -> { st: case nm.st == 3 of { true -> 3; false -> 2 }, why: "a field with no name of 1 to 64 bytes.", data: "", name: "" };
+                false -> case lb.st != 0 or length_bytes(lb.v) == 0 of {
+                    true -> { st: case lb.st == 3 of { true -> 3; false -> 2 }, why: "a field with no label.", data: "", name: "" };
+                    false -> field_kind(b, m, kind, nm.v, lb.v)
+                }
+            }
+        }
+    }
+}
+
+fn field_kind(b: string, m: int64, kind: string, name: string, label: string) -> { st: int64, why: string, data: string, name: string } {
+    base: string <- concat(vw_etf@w_pair("label", vw_etf@w_bin(label)), vw_etf@w_pair("name", vw_etf@w_bin(name)));
+    case kind == "text" of {
+        true -> {
+            v: { st: int64, v: string } <- opt_tx(b, m, "value");
+            case v.st != 0 of {
+                true -> { st: case v.st == 3 of { true -> 3; false -> 2 }, why: "a text field's value is not text.", data: "", name: "" };
+                false -> { st: 0, why: "", data: item2("text", 3, concat(base, vw_etf@w_pair("value", vw_etf@w_bin(v.v)))), name: name }
+            }
+        };
+        false -> case kind == "tick" of {
+            true -> {
+                v: { st: int64, v: boolean } <- bool_of(b, m, "value", false);
+                case v.st != 0 of {
+                    true -> { st: 2, why: "a tick box's value is not true or false.", data: "", name: "" };
+                    false -> { st: 0, why: "", data: item2("tick", 3, concat(base, vw_etf@w_pair("value", vw_etf@w_bool(v.v)))), name: name }
+                }
+            };
+            false -> case kind == "choice" of {
+                true -> choice(b, m, name, label);
+                false -> { st: 2, why: "a field of a kind this viewer does not know.", data: "", name: "" }
+            }
+        }
+    }
+}
+
+fn choice(b: string, m: int64, name: string, label: string) -> { st: int64, why: string, data: string, name: string } {
+    op: int64 <- vw_term@map_get(b, m, "options");
+    n: int64 <- vw_term@list_count(b, op);
+    v: { st: int64, v: string } <- opt_tx(b, m, "value");
+    case op < 0 or n < 1 or vw_term@tag_at(b, op) != 108 of {
+        true -> { st: 2, why: "a choice with no options.", data: "", name: "" };
+        false -> {
+            o: { st: int64, data: string, values: List[string, mem(normal)] } <- options_from(b, vw_term@list_first(b, op), n, "", vw_etf@none_s());
+            case o.st != 0 of {
+                true -> { st: o.st, why: "a choice's options are not distinct values with labels.", data: "", name: "" };
+                false -> case v.st != 0 or (v.v != "" and not has(o.values, v.v)) of {
+                    true -> { st: 2, why: "a choice's value is not one of its options.", data: "", name: "" };
+                    false -> { st: 0, why: "", name: name, data: item2("choice", 4, concat(concat(concat(vw_etf@w_pair("label", vw_etf@w_bin(label)), vw_etf@w_pair("name", vw_etf@w_bin(name))), vw_etf@w_pair("options", vw_etf@w_list(n, o.data))), vw_etf@w_pair("value", vw_etf@w_bin(v.v)))) }
+                }
+            }
+        }
+    }
+}
+
+fn options_from(b: string, p: int64, n: int64, acc: string, values: List[string, mem(normal)]) -> { st: int64, data: string, values: List[string, mem(normal)] } {
+    case n <= 0 of {
+        true -> { st: 0, data: acc, values: values };
+        false -> {
+            v: { st: int64, v: string } <- tx(b, p, "value");
+            l: { st: int64, v: string } <- tx(b, p, "label");
+            case vw_term@tag_at(b, p) != 116 or v.st != 0 or l.st != 0 or not name_ok(v.v) or length_bytes(l.v) == 0 or has(values, v.v) of {
+                true -> { st: case v.st == 3 or l.st == 3 of { true -> 3; false -> 2 }, data: "", values: values };
+                false -> options_from(b, vw_term@skip(b, p, 0, term_depth_max(), true), n - 1,
+                                      concat(acc, vw_etf@w_map(2, concat(vw_etf@w_pair("label", vw_etf@w_bin(l.v)), vw_etf@w_pair("value", vw_etf@w_bin(v.v))))), vw_etf@cons_s(v.v, values))
+            }
+        }
+    }
+}
+
+// ---- 5.7 action commands
+
+fn automatic(b: string, t: string, m: int64, c0: $CST$) -> $CST$ {
+    i: { code: int64, into: string, c: $CST$ } <- into_of(b, m, c0);
+    c: $CST$ <- i.c;
+    case i.code != 0 of {
+        true -> c;
+        false -> {
+            r: { st: int64, why: string, req: $REQ$ } <- request_at(b, vw_term@map_get(b, m, "request"));
+            every: { st: int64, n: int64 } <- case t == "refresh" of { true -> num_of(b, m, "every_s"); false -> { st: 0, n: 0 } };
+            case r.st != 0 of {
+                true -> bad(c, i.into, r.st, r.why);
+                false -> case every.st != 0 or (t == "refresh" and every.n < 1) of {
+                    true -> refuse_cmd(c, i.into, "a refresh interval that is not a number of seconds.");
+                    false -> case c.autos + 1 > autos_max() of {
+                        true -> refuse_cmd(c, i.into, "this page asks for more automatic requests than allowed.");
+                        false -> {
+                            req: $REQ$ <- { name: r.req.name, args: r.req.args, into: "" };
+                            n: int64 <- case every.n < refresh_min() and t == "refresh" of { true -> refresh_min(); false -> every.n };
+                            c2: $CST$ <- with_ops(c, { op: t, region: i.into, name: "", n: n, data: "", req: req });
+                            { regs: c2.regs, ops: c2.ops, refs: c2.refs, next: c2.next, autos: c2.autos + 1, count: c2.count, fail: c2.fail, newer: c2.newer, tied: c2.tied }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

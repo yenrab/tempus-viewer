@@ -1,0 +1,393 @@
+// The tabs actor: every tab's render (requirements 7 and 12, host-interface 6.2, 7.2). An address starts a render: the
+// host is told to show it (`render`), main shows "loading", and the request goes to the host (`request`). Each `outcome`
+// is checked whole (vw_check) and carried out: the regions it changed are sent to the host whole (HI-4).
+module vw_tabs;
+use vw_etf;
+use vw_send;
+use vw_address;
+use vw_check;
+
+export tabs/2;
+export empty_ts/0;
+
+fn default_port() -> int64 { 481 }
+fn vocabulary_version() -> int64 { 1 }
+
+// ---- state
+
+fn none_tabs() -> $TABS$ {
+    sequence proc[mem(normal)]
+        e: $TABS$ <- empty[$TAB$, mem(normal)]()
+    produces pure e end
+}
+fn none_nets() -> $NETVS$ {
+    sequence proc[mem(normal)]
+        e: $NETVS$ <- empty[$NETV$, mem(normal)]()
+    produces pure e end
+}
+fn none_trgs() -> $TRGS$ {
+    sequence proc[mem(normal)]
+        e: $TRGS$ <- empty[$TRG$, mem(normal)]()
+    produces pure e end
+}
+fn none_waits() -> $WAITS$ {
+    sequence proc[mem(normal)]
+        e: $WAITS$ <- empty[$WAIT$, mem(normal)]()
+    produces pure e end
+}
+fn empty_ts() -> $TS$ { { list: none_tabs(), nets: none_nets(), rq: 1 } }
+
+fn with_ts(st: $CS$, ts: $TS$) -> $CS$ { { n: st.n, ts: ts, nw: st.nw } }
+
+fn cons_tab(x: $TAB$, l: $TABS$) -> $TABS$ {
+    sequence proc[mem(normal)]
+        r: $TABS$ <- prepend[$TAB$, mem(normal)](x, l)
+    produces pure r end
+}
+fn cons_trg(x: $TRG$, l: $TRGS$) -> $TRGS$ {
+    sequence proc[mem(normal)]
+        r: $TRGS$ <- prepend[$TRG$, mem(normal)](x, l)
+    produces pure r end
+}
+fn cons_wait(x: $WAIT$, l: $WAITS$) -> $WAITS$ {
+    sequence proc[mem(normal)]
+        r: $WAITS$ <- prepend[$WAIT$, mem(normal)](x, l)
+    produces pure r end
+}
+
+fn blank(tab: int64, window: int64) -> $TAB$ {
+    { tab: tab, window: window, address: "", net: "", host: "", port: 0, title: "", regions: none_trgs(), refs: vw_check@none_refs(), next: 1, autos: 0, waits: none_waits() }
+}
+
+fn find_tab(l: $TABS$, tab: int64) -> $TAB$ {
+    case l of {
+        []: $TABS$ -> blank(0, 0);
+        [h: $TAB$, t: $TABS$] -> case h.tab == tab of { true -> h; false -> find_tab(t, tab) }
+    }
+}
+
+fn put_tab(l: $TABS$, x: $TAB$) -> $TABS$ {
+    case l of {
+        []: $TABS$ -> cons_tab(x, l);
+        [h: $TAB$, t: $TABS$] -> case h.tab == x.tab of { true -> cons_tab(x, t); false -> cons_tab(h, put_tab(t, x)) }
+    }
+}
+
+fn drop_tab(l: $TABS$, tab: int64) -> $TABS$ {
+    case l of {
+        []: $TABS$ -> l;
+        [h: $TAB$, t: $TABS$] -> case h.tab == tab of { true -> t; false -> cons_tab(h, drop_tab(t, tab)) }
+    }
+}
+
+// the tab waiting for request rq (tab 0 when none)
+fn waiting_tab(l: $TABS$, rq: int64) -> $TAB$ {
+    case l of {
+        []: $TABS$ -> blank(0, 0);
+        [h: $TAB$, t: $TABS$] -> case find_wait(h.waits, rq).rq == rq of { true -> h; false -> waiting_tab(t, rq) }
+    }
+}
+
+fn find_wait(l: $WAITS$, rq: int64) -> $WAIT$ {
+    case l of {
+        []: $WAITS$ -> { rq: 0, region: "", first: false };
+        [h: $WAIT$, t: $WAITS$] -> case h.rq == rq of { true -> h; false -> find_wait(t, rq) }
+    }
+}
+
+fn drop_wait(l: $WAITS$, rq: int64) -> $WAITS$ {
+    case l of {
+        []: $WAITS$ -> l;
+        [h: $WAIT$, t: $WAITS$] -> case h.rq == rq of { true -> t; false -> cons_wait(h, drop_wait(t, rq)) }
+    }
+}
+
+fn with_waits(x: $TAB$, w: $WAITS$) -> $TAB$ {
+    { tab: x.tab, window: x.window, address: x.address, net: x.net, host: x.host, port: x.port, title: x.title, regions: x.regions, refs: x.refs, next: x.next, autos: x.autos, waits: w }
+}
+
+fn with_regions(x: $TAB$, r: $TRGS$) -> $TAB$ {
+    { tab: x.tab, window: x.window, address: x.address, net: x.net, host: x.host, port: x.port, title: x.title, regions: r, refs: x.refs, next: x.next, autos: x.autos, waits: x.waits }
+}
+
+// ---- the networks as the tabs know them
+
+fn hosts_have(l: List[string, mem(normal)], key: string) -> boolean {
+    case l of {
+        []: List[string, mem(normal)] -> false;
+        [h: string, rest: List[string, mem(normal)]] -> case h == key of { true -> true; false -> hosts_have(rest, key) }
+    }
+}
+
+fn network_of(nets: $NETVS$, key: string) -> $NETV$ {
+    case nets of {
+        []: $NETVS$ -> { id: "", name: "", hosts: vw_etf@none_s(), ready: false };
+        [h: $NETV$, rest: $NETVS$] -> case hosts_have(h.hosts, key) of { true -> h; false -> network_of(rest, key) }
+    }
+}
+
+// ---- regions of a render
+
+fn trg_find(l: $TRGS$, name: string) -> $TRG$ {
+    case l of {
+        []: $TRGS$ -> { name: "", parent: "", depth: 0, items: vw_etf@none_s() };
+        [h: $TRG$, t: $TRGS$] -> case h.name == name of { true -> h; false -> trg_find(t, name) }
+    }
+}
+
+fn trg_put(l: $TRGS$, x: $TRG$) -> $TRGS$ {
+    case l of {
+        []: $TRGS$ -> cons_trg(x, l);
+        [h: $TRG$, t: $TRGS$] -> case h.name == x.name of { true -> cons_trg(x, t); false -> cons_trg(h, trg_put(t, x)) }
+    }
+}
+
+fn under(l: $TRGS$, name: string, anc: string, k: int64) -> boolean {
+    case name == anc of {
+        true -> true;
+        false -> case name == "" or k > 64 of { true -> false; false -> under(l, trg_find(l, name).parent, anc, k + 1) }
+    }
+}
+
+// the regions without those inside `name` (and without `name` itself unless keep)
+fn trg_cut(all: $TRGS$, l: $TRGS$, name: string, keep: boolean) -> $TRGS$ {
+    case l of {
+        []: $TRGS$ -> l;
+        [h: $TRG$, t: $TRGS$] -> {
+            rest: $TRGS$ <- trg_cut(all, t, name, keep);
+            case under(all, h.name, name, 0) and not (keep and h.name == name) of { true -> rest; false -> cons_trg(h, rest) }
+        }
+    }
+}
+
+fn set_items(l: $TRGS$, name: string, items: List[string, mem(normal)]) -> $TRGS$ {
+    r: $TRG$ <- trg_find(l, name);
+    case r.name == "" of { true -> l; false -> trg_put(l, { name: r.name, parent: r.parent, depth: r.depth, items: items }) }
+}
+
+fn add_item(l: $TRGS$, name: string, item: string) -> $TRGS$ {
+    set_items(l, name, vw_etf@cons_s(item, trg_find(l, name).items))
+}
+
+fn without(l: List[string, mem(normal)], x: string) -> List[string, mem(normal)] {
+    case l of {
+        []: List[string, mem(normal)] -> l;
+        [h: string, t: List[string, mem(normal)]] -> case h == x of { true -> t; false -> vw_etf@cons_s(h, without(t, x)) }
+    }
+}
+
+fn rgs_of(l: $TRGS$) -> $RGS$ {
+    case l of {
+        []: $TRGS$ -> vw_check@none_rgs();
+        [h: $TRG$, t: $TRGS$] -> vw_check@cons_rg({ name: h.name, parent: h.parent, depth: h.depth }, rgs_of(t))
+    }
+}
+
+// ---- items the viewer makes (host-interface 6.2)
+
+fn item0(tag: string) -> string { vw_etf@w_tuple2(vw_etf@w_atom(tag), vw_etf@w_map(0, "")) }
+fn loading() -> string { item0("loading") }
+fn failed_item(retry: boolean) -> string { vw_etf@w_tuple2(vw_etf@w_atom("failed"), vw_etf@w_map(1, vw_etf@w_pair("retry", vw_etf@w_bool(retry)))) }
+fn note(text: string) -> string { vw_etf@w_tuple2(vw_etf@w_atom("note"), vw_etf@w_map(1, vw_etf@w_pair("text", vw_etf@w_bin(text)))) }
+fn region_item(name: string) -> string { vw_etf@w_tuple2(vw_etf@w_atom("region"), vw_etf@w_map(1, vw_etf@w_pair("name", vw_etf@w_bin(name)))) }
+
+// ---- commands
+
+fn cmd_notice(tab: int64, text: string) -> boolean {
+    vw_send@post(vw_etf@msg("notice", vw_etf@w_map(2, concat(vw_etf@w_pair("tab", vw_etf@w_int(tab)), vw_etf@w_pair("text", vw_etf@w_bin(text))))))
+}
+
+fn cmd_render(x: $TAB$, network_name: string, host: string) -> boolean {
+    sequence proc[mem(normal), transport]
+        b: string <- encode((:etf), (:render, { address: x.address, host: host, language: "", network_name: network_name, old: false, tab: x.tab, title: "" }))
+    produces pure vw_send@post(b) end
+}
+
+fn cmd_title(tab: int64, text: string) -> boolean {
+    sequence proc[mem(normal), transport]
+        b: string <- encode((:etf), (:title, { tab: tab, text: text }))
+    produces pure vw_send@post(b) end
+}
+
+fn cmd_request(rq: int64, x: $TAB$, name: string, args: List[string, mem(normal)]) -> boolean {
+    sequence proc[mem(normal), transport]
+        b: string <- encode((:etf), (:request, { args: args, host: x.host, name: name, network: x.net, port: x.port, req: rq }))
+    produces pure vw_send@post(b) end
+}
+
+fn cmd_remove_region(tab: int64, name: string) -> boolean {
+    sequence proc[mem(normal), transport]
+        b: string <- encode((:etf), (:remove_region, { region: name, tab: tab }))
+    produces pure vw_send@post(b) end
+}
+
+// {region, #{items, region, tab}}: the items oldest first
+fn cmd_region(tab: int64, r: $TRG$) -> boolean {
+    items: List[string, mem(normal)] <- vw_etf@rev_s(r.items);
+    vw_send@post(vw_etf@msg("region", vw_etf@w_map(3, concat(concat(vw_etf@w_pair("items", vw_etf@w_list(vw_etf@len_s(items), vw_etf@join(items))), vw_etf@w_pair("region", vw_etf@w_bin(r.name))), vw_etf@w_pair("tab", vw_etf@w_int(tab))))))
+}
+
+fn post_regions(tab: int64, l: $TRGS$, names: List[string, mem(normal)]) -> boolean {
+    case names of {
+        []: List[string, mem(normal)] -> true;
+        [h: string, t: List[string, mem(normal)]] -> {
+            r: $TRG$ <- trg_find(l, h);
+            _: boolean <- case r.name == "" of { true -> cmd_remove_region(tab, h); false -> cmd_region(tab, r) };
+            post_regions(tab, l, t)
+        }
+    }
+}
+
+// ---- events
+
+fn tabs_event(msg: string) -> (:ok, $TABS_EV$) | (:rejected, atom) {
+    sequence proc[mem(normal), transport]
+        r: (:ok, $TABS_EV$) | (:rejected, atom) <- decode((:etf), msg, { max_bytes: 1048576, max_depth: 64 })
+    produces pure r end
+}
+
+fn tabs(msg: string, st: $CS$) -> (:no_reply, $CS$) {
+    ts: $TS$ <- st.ts;
+    case tabs_event(msg) of {
+        (:ok, (:tab_opened, o: { ref: int64, tab: int64, window: int64 })) ->
+            (:no_reply, with_ts(st, { list: put_tab(ts.list, blank(o.tab, o.window)), nets: ts.nets, rq: ts.rq }));
+        (:ok, (:tab_closed, c: { tab: int64 })) ->
+            (:no_reply, with_ts(st, { list: drop_tab(ts.list, c.tab), nets: ts.nets, rq: ts.rq }));
+        (:ok, (:address, a: { tab: int64, text: string })) -> (:no_reply, with_ts(st, go_to(ts, a.tab, a.text)));
+        (:ok, (:outcome, o: { body: string, req: int64, result: :ok | :failed })) -> (:no_reply, with_ts(st, outcome(ts, o.req, o.result == :ok, o.body)));
+        (:ok, (:nets, v: { list: $NETVS$ })) -> (:no_reply, with_ts(st, { list: ts.list, nets: v.list, rq: ts.rq }));
+        (:ok, (:resync, r: {})) -> (:no_reply, st);
+        (:rejected, why: atom) -> (:no_reply, st)
+    }
+}
+
+// An address the person typed or a link they followed (requirement 3): a new render in the tab, and its first request.
+fn go_to(ts: $TS$, tab: int64, text: string) -> $TS$ {
+    a: $ADDR$ <- vw_address@parse(text, default_port());
+    net: $NETV$ <- case a.ok of { true -> network_of(ts.nets, concat(concat(a.host, ":"), vw_etf@num(a.port))); false -> network_of(ts.nets, "") };
+    old: $TAB$ <- find_tab(ts.list, tab);
+    case old.tab == 0 of {
+        true -> ts;
+        false -> case a.ok of {
+            false -> { _: boolean <- cmd_notice(tab, a.why); ts };
+            true -> case net.id == "" of {
+                true -> { _: boolean <- cmd_notice(tab, concat(concat("No network you have added has a bridge at ", a.host), ". Add the network with File > Import Network or Pass, then try again.")); ts };
+                false -> case net.ready of {
+                    false -> { _: boolean <- cmd_notice(tab, concat(concat("The network “", net.name), "” has no valid pass. Import a pass for it (File > Import Network or Pass), then try again.")); ts };
+                    true -> start_render(ts, old, a, net)
+                }
+            }
+        }
+    }
+}
+
+fn start_render(ts: $TS$, old: $TAB$, a: $ADDR$, net: $NETV$) -> $TS$ {
+    main: $TRG$ <- { name: "main", parent: "", depth: 0, items: vw_etf@cons_s(loading(), vw_etf@none_s()) };
+    x: $TAB$ <- { tab: old.tab, window: old.window, address: vw_address@canon(a), net: net.id, host: a.host, port: a.port, title: "", regions: cons_trg(main, none_trgs()), refs: vw_check@none_refs(), next: 1, autos: 0, waits: cons_wait({ rq: ts.rq, region: "main", first: true }, none_waits()) };
+    host_text: string <- case a.port == 481 of { true -> a.host; false -> concat(concat(a.host, ":"), vw_etf@num(a.port)) };
+    _: boolean <- cmd_render(x, net.name, host_text);
+    _: boolean <- cmd_region(x.tab, main);
+    _: boolean <- cmd_request(ts.rq, x, a.name, a.args);
+    { list: put_tab(ts.list, x), nets: ts.nets, rq: ts.rq + 1 }
+}
+
+// The answer to a request (host-interface 7.2): refused, dead and timed out are all `failed` (requirement 5.7).
+fn outcome(ts: $TS$, rq: int64, good: boolean, body: string) -> $TS$ {
+    x0: $TAB$ <- waiting_tab(ts.list, rq);
+    w: $WAIT$ <- find_wait(x0.waits, rq);
+    case x0.tab == 0 of {
+        true -> ts;
+        false -> {
+            x: $TAB$ <- with_waits(x0, drop_wait(x0.waits, rq));
+            y: $TAB$ <- case good of {
+                false -> fail_region(x, w.region, failed_item(true));
+                true -> carry_out(x, w, body)
+            };
+            { list: put_tab(ts.list, y), nets: ts.nets, rq: ts.rq }
+        }
+    }
+}
+
+fn fail_region(x: $TAB$, rgn: string, item: string) -> $TAB$ {
+    l: $TRGS$ <- set_items(trg_cut(x.regions, x.regions, rgn, true), rgn, vw_etf@cons_s(item, vw_etf@none_s()));
+    _: boolean <- post_regions(x.tab, l, vw_etf@cons_s(rgn, vw_etf@none_s()));
+    with_regions(x, l)
+}
+
+fn carry_out(x: $TAB$, w: $WAIT$, body: string) -> $TAB$ {
+    tied: string <- case w.first of { true -> ""; false -> w.region };
+    start: $TRGS$ <- case w.first of {
+        true -> set_items(x.regions, "main", vw_etf@none_s());
+        false -> x.regions
+    };
+    c: $CST$ <- vw_check@check(body, tied, rgs_of(start), x.next, x.autos, vocabulary_version());
+    case c.fail != "" of {
+        true -> fail_region(x, w.region, case c.newer of { true -> note("This page needs a newer viewer."); false -> failed_item(true) });
+        false -> {
+            r: { regions: $TRGS$, touched: List[string, mem(normal)], title: string } <- apply(c.ops, start, vw_etf@cons_s(w.region, vw_etf@none_s()), "");
+            _: boolean <- case r.title != "" of { true -> cmd_title(x.tab, r.title); false -> true };
+            _: boolean <- post_regions(x.tab, r.regions, vw_etf@rev_s(r.touched));
+            { tab: x.tab, window: x.window, address: x.address, net: x.net, host: x.host, port: x.port, title: case r.title != "" of { true -> r.title; false -> x.title },
+              regions: r.regions, refs: append_refs(c.refs, x.refs), next: c.next, autos: c.autos, waits: x.waits }
+        }
+    }
+}
+
+fn append_refs(a: $IREFS$, b: $IREFS$) -> $IREFS$ {
+    case a of {
+        []: $IREFS$ -> b;
+        [h: $IREF$, t: $IREFS$] -> append_refs(t, cons_ref(h, b))
+    }
+}
+
+fn cons_ref(x: $IREF$, l: $IREFS$) -> $IREFS$ {
+    sequence proc[mem(normal)]
+        r: $IREFS$ <- prepend[$IREF$, mem(normal)](x, l)
+    produces pure r end
+}
+
+fn touch(l: List[string, mem(normal)], name: string) -> List[string, mem(normal)] {
+    case hosts_have(l, name) of { true -> l; false -> vw_etf@cons_s(name, l) }
+}
+
+// Carries out the checked steps in order. Returns the regions, the names touched (newest first) and the title.
+fn apply(ops: $OPS$, l: $TRGS$, touched: List[string, mem(normal)], title: string) -> { regions: $TRGS$, touched: List[string, mem(normal)], title: string } {
+    case ops of {
+        []: $OPS$ -> { regions: l, touched: touched, title: title };
+        [o: $OP$, rest: $OPS$] -> {
+            r: { regions: $TRGS$, touched: List[string, mem(normal)], title: string } <- step(o, l, touched, title);
+            apply(rest, r.regions, r.touched, r.title)
+        }
+    }
+}
+
+fn step(o: $OP$, l: $TRGS$, touched: List[string, mem(normal)], title: string) -> { regions: $TRGS$, touched: List[string, mem(normal)], title: string } {
+    case o.op == "item" of {
+        true -> { regions: add_item(l, o.region, o.data), touched: touch(touched, o.region), title: title };
+        false -> case o.op == "make" of {
+            true -> {
+                parent: $TRG$ <- trg_find(l, o.region);
+                l2: $TRGS$ <- add_item(l, o.region, region_item(o.name));
+                { regions: cons_trg({ name: o.name, parent: o.region, depth: parent.depth + 1, items: vw_etf@none_s() }, l2), touched: touch(touch(touched, o.region), o.name), title: title }
+            };
+            false -> case o.op == "empty" or o.op == "clear" of {
+                true -> { regions: set_items(trg_cut(l, l, o.region, true), o.region, vw_etf@none_s()), touched: touch(touched, o.region), title: title };
+                false -> case o.op == "remove" of {
+                    true -> {
+                        r: $TRG$ <- trg_find(l, o.region);
+                        l2: $TRGS$ <- set_items(trg_cut(l, l, o.region, false), r.parent, without(trg_find(l, r.parent).items, region_item(o.region)));
+                        { regions: l2, touched: touch(touch(touched, r.parent), o.region), title: title }
+                    };
+                    false -> case o.op == "title" of {
+                        true -> { regions: l, touched: touched, title: o.data };
+                        false -> case o.op == "fetch" of {
+                            // milestone 4 sends it (after the mark query, requirement 5.11); until then it shows loading
+                            true -> { regions: set_items(trg_cut(l, l, o.region, true), o.region, vw_etf@cons_s(loading(), vw_etf@none_s())), touched: touch(touched, o.region), title: title };
+                            false -> { regions: l, touched: touched, title: title }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

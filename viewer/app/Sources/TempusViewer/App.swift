@@ -142,21 +142,21 @@ struct TabWindow: View {
         .frame(minWidth: 480, minHeight: 320)
         .toolbar {
             ToolbarItem(placement: .principal) {
-                HStack(spacing: 8) {
-                    TextField("tempus:// address", text: $typed)
-                        .textFieldStyle(.roundedBorder)
-                        .focused($addressFocused)
-                        .frame(minWidth: 320, idealWidth: 520)
-                        .onSubmit { store.go(tab, typed) }
-                        .onExitCommand { typed = state.address; addressFocused = false }
-                        .accessibilityLabel("Address")
-                    if !state.networkName.isEmpty {
-                        Text("\(state.networkName) · \(state.host)")
-                            .font(.callout)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                    }
-                }
+                TextField("tempus:// address", text: $typed)
+                    .textFieldStyle(.roundedBorder)
+                    .focused($addressFocused)
+                    .frame(minWidth: 240, idealWidth: 400, maxWidth: 520)
+                    .onSubmit { store.go(tab, typed) }
+                    .onExitCommand { typed = state.address; addressFocused = false }
+                    .accessibilityLabel("Address")
+            }
+            ToolbarItem(placement: .automatic) {
+                Text(state.networkName.isEmpty ? " " : "\(state.networkName) · \(state.host)")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .frame(minWidth: 120, alignment: .trailing)
+                    .help("The network and the bridge this tab shows")
             }
         }
         .navigationTitle(state.title.isEmpty ? (state.address.isEmpty ? "New Tab" : state.address) : state.title)
