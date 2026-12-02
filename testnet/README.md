@@ -66,7 +66,7 @@ release compiler was not on the machine.
 
 ## The first slice
 
-    SILICA_COMPILER=<release compiler> BEES_SOURCE=../project-bees BEES_BRANCH=main testnet/build.sh
+    BEES_SOURCE=../project-bees BEES_BRANCH=main testnet/build.sh
     testnet/run_slice.sh
 
 `build.sh` copies project-bees from the checkout of branch `BEES_BRANCH` among the worktrees of `BEES_SOURCE` (the
@@ -74,8 +74,9 @@ repository beside this one; since 2026-12-02 its `main` holds all the BEES work 
 `swift-extension-fixes` and T9), without `.git`, into `testnet/.deps/project-bees` at the start of every build, and clones Silica into
 `testnet/.deps/silica`. Without `BEES_SOURCE` it clones project-bees there too. It puts them in `testnet/.deps/` (or where `BEES_ROOT` and `SILICA_ROOT` say; never
 under a temporary directory, because the built nodes name the certificates in the BEES clone by absolute path, and a
-cleared scratch directory left a network whose nodes could not load them, found 2026-11-30), checks Silica out at the release commit
-(`e53689ec96c92699fc996a006762d40fcc288680`) and aborts if it is anywhere else, builds the natives, the content node
+cleared scratch directory left a network whose nodes could not load them, found 2026-11-30), looks up the latest Silica release on GitHub (or takes `SILICA_RELEASE`, a tag `compiler-<commit>`), downloads that
+release's compiler for this machine into `testnet/.deps/compiler/<commit>/` unless `SILICA_COMPILER` is given, checks
+Silica out at the release's commit and aborts if it is anywhere else (requirement 2.9: the latest release, no version pinned), builds the natives, the content node
 (`nodes/content`, TRUST), the bridge (`nodes/bridge`, TEMPUS + TRUST client), and `nodes/replycheck`, which runs the
 content node's own entry without a network and compares its bytes with the reference. `run_slice.sh` starts the two
 nodes, calls `viewer:home/0` with `nodes/client/call_home.py` and stops them. The compiler must be passed on the make

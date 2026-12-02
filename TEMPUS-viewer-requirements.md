@@ -50,6 +50,12 @@ Revision 2026-12-02 (BEES T9 merged): BEES merged T9 into `main` (d219c41, tag v
 viewer needs from BEES: the tuple-reading TRUST codec (OI-19), `dial(..., advertise:)` (OI-12), `callFrame(..., terms:)`
 (5.10) and serving calls on an edge (OI-24). The test network builds from `main` (`testnet/README.md`).
 
+Revision 2026-12-02 (toolchain and name): the test network builds with the latest Silica release, looked up at every
+build, as requirement 2.9 says, instead of release `e53689e`, which `testnet/build.sh` had fixed. The application's name
+and bundle identifier are placeholders (13.1.7). The first build with release `4fa260e` showed that T9 added a field
+(`depth`, the node's term_depth_max) to BEES's node record; the test network's two role files now pass 6, as BEES's own
+do. Then everything built and every check passed (OI-20).
+
 Wording: "must" is a requirement. "Should" is a strong preference that may be dropped with a reason. "The viewer" is
 the new native application, not a web browser.
 
@@ -395,6 +401,12 @@ Version 1 includes, as standard Mac behaviour:
 The menus, shortcut keys, page keys and context menus are in `shell/menus-v1.md` (2026-12-01, suggestions MS-1 to
 MS-7, open to change).
 
+7. Name and identifier (placeholders, owner 2026-12-02; to be replaced before release): the application is called
+   "TEMPUS Viewer", its bundle identifier is `com.example.tempus-viewer`, and its Keychain items use that identifier
+   as their service. The document types `.tempusnet`, `.tempuskey` and `.tempuspass` use identifiers under it
+   (`com.example.tempus-viewer.network`, `.key`, `.pass`). Each appears once in the build settings, so it is changed in
+   one place. Changing the bundle identifier or the Keychain service after keys exist leaves those keys behind.
+
 ## 14. Verification
 
 1. **Conformance set.** From the start there is a fixed set of example replies with their expected results: valid
@@ -544,7 +556,8 @@ These were not ruled and must be decided before or during the build.
   `testnet/nodes/tempus_ids.py` from BEES's own tool, and the nodes' fixed test clock is 2026-12-01
   (`testnet/nodes/testnet_time.py`). The viewer's real clock judges the nodes' tokens valid, the nodes judge the viewer's
   pass at their clock, and the viewer needs no test clock. The viewer's test pass must be valid from no later than
-  2026-12-01. Not yet rebuilt and run (the release compiler was not on the machine).
+  2026-12-01. Rebuilt and run 2026-12-02 with Silica release `4fa260e` and BEES `main` cfbade3 (`testnet/run_all.sh`):
+  93 of 93 bridge calls, 50 of 50 TEMPUS node checks (the expired and not-yet-valid fixtures among them), `out/` unchanged.
 - OI-21. OPEN: the macOS firewall and the incoming-connection prompt, and the entitlements (App Sandbox network server
   entitlement, code signing) that a listening app needs. OM-17 says macOS asks the person to allow incoming connections; none of
   this has been tried. It needs a spike like OI-12 and OI-13, and depends on how the app is signed (OI-12).

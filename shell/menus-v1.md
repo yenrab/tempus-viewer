@@ -3,7 +3,7 @@
 Status: 2026-12-01. Suggestions written on the owner's instruction to make reasonable choices (OI-7). Each choice that is
 not plain macOS or Safari practice is numbered MS-n (section 6) so it can be overruled. Built with SwiftUI `commands`
 (requirement 13.1, OI-15). Items marked *system* are supplied by macOS or by the system window tab bar and need no code.
-"The app" stands for the application's name, which is not chosen.
+"The app" stands for the application's name; its placeholder is "TEMPUS Viewer" (requirement 13.1.7).
 
 ## 1. Menu bar
 
