@@ -1,0 +1,364 @@
+// Addresses (requirement 3): tempus://host[:port]/name?arguments.
+//
+// - The scheme is `tempus`, in any case. Every other scheme, and a relative address, is refused (3.1, vocabulary 5.6).
+// - host: a domain name (letters, digits, `-` and `.`, 1 to 253 bytes; kept in lower case, since names compare without
+//   regard to case) or an IP literal: IPv4 as four decimal parts, IPv6 in brackets. The bracket form is kept as written,
+//   in lower case.
+// - port: 1 to 65535; the default port (481, a limit of section 11) when none is given.
+// - name: 1 to 64 bytes of a-z, 0-9 and _ (3.4).
+// - arguments (AD-1, an assumption of this implementation, open to change): after `?`, items separated by `&`. An item
+//   `key=value` gives the argument `value`, an item without `=` gives the item itself; the keys are labels only, and
+//   the arguments are the values in order. Values are percent-decoded (`%41` is `A`); `+` is a plus sign. This is the
+//   form the test network writes (`?a0=x&a1=y`). The canonical text form (canon/1) writes `a0=`, `a1=` ... and
+//   percent-encodes every byte that is not a-z, A-Z, 0-9, `-`, `.`, `_` or `~`.
+// - A fragment (`#`), spaces inside, or anything after the name but `?` refuses the address.
+module vw_address;
+use vw_etf;
+
+export parse/2;
+export canon/1;
+export host_port/2;
+export lower/1;
+export host_text/1;
+export ipv4/1;
+
+// The result of parse: ok, or why not (text for the person).
+//   { ok: boolean, why: string, host: string, port: int64, name: string, args: List[string, mem(normal)] }
+
+fn lower_byte(b: int64) -> int64 {
+    case b >= 65 and b <= 90 of { true -> b + 32; false -> b }
+}
+
+fn lower_from(s: string, i: int64, n: int64, acc: List[int64, mem(normal)]) -> List[int64, mem(normal)] {
+    sequence proc[mem(normal)]
+        out: List[int64, mem(normal)] <- case i >= n of {
+            true -> vw_etf@rev_i(acc);
+            false -> lower_from(s, i + 1, n, prepend[int64, mem(normal)](lower_byte(vw_etf@at(s, i)), acc))
+        }
+    produces pure out end
+}
+
+// ASCII lower case of the whole string
+fn lower(s: string) -> string {
+    sequence proc[mem(normal), transport]
+        e: List[int64, mem(normal)] <- empty[int64, mem(normal)]();
+        out: string <- bytes_of(lower_from(s, 0, length_bytes(s), e))
+    produces pure out end
+}
+
+// the first position at or after i holding byte b, or n
+fn find(s: string, i: int64, n: int64, b: int64) -> int64 {
+    case i >= n of {
+        true -> n;
+        false -> case vw_etf@at(s, i) == b of { true -> i; false -> find(s, i + 1, n, b) }
+    }
+}
+
+fn is_space(b: int64) -> boolean { b == 32 or b == 9 or b == 10 or b == 13 }
+
+fn trim_start(s: string, i: int64, n: int64) -> int64 {
+    case i < n and is_space(vw_etf@at(s, i)) of { true -> trim_start(s, i + 1, n); false -> i }
+}
+
+fn trim_end(s: string, i: int64, n: int64) -> int64 {
+    case n > i and is_space(vw_etf@at(s, n - 1)) of { true -> trim_end(s, i, n - 1); false -> n }
+}
+
+fn all_bytes(s: string, i: int64, n: int64, kind: int64) -> boolean {
+    case i >= n of {
+        true -> true;
+        false -> case byte_ok(vw_etf@at(s, i), kind) of { true -> all_bytes(s, i + 1, n, kind); false -> false }
+    }
+}
+
+// kinds: 0 a name (a-z 0-9 _), 1 a domain (a-z 0-9 - .), 2 digits, 4 digits and dots, 3 an IPv6 literal inside brackets (hex digits : .)
+fn byte_ok(b: int64, kind: int64) -> boolean {
+    digit: boolean <- b >= 48 and b <= 57;
+    lower_l: boolean <- b >= 97 and b <= 122;
+    case kind of {
+        0 -> digit or lower_l or b == 95;
+        1 -> digit or lower_l or b == 45 or b == 46;
+        2 -> digit;
+        4 -> digit or b == 46;
+        _: int64 -> digit or (b >= 97 and b <= 102) or b == 58 or b == 46
+    }
+}
+
+fn digits_value(s: string, i: int64, n: int64, acc: int64) -> int64 {
+    case i >= n of {
+        true -> acc;
+        false -> case acc > 100000 of {
+            true -> acc;
+            false -> digits_value(s, i + 1, n, acc * 10 + vw_etf@at(s, i) - 48)
+        }
+    }
+}
+
+// an IPv4 literal: four parts of 1 to 3 digits, each at most 255
+fn ipv4(s: string) -> boolean {
+    n: int64 <- length_bytes(s);
+    ipv4_parts(s, 0, n, 0)
+}
+
+fn ipv4_parts(s: string, i: int64, n: int64, parts: int64) -> boolean {
+    e: int64 <- find(s, i, n, 46);
+    good: boolean <- e > i and e - i <= 3 and all_bytes(s, i, e, 2) and digits_value(s, i, e, 0) <= 255;
+    case good of {
+        false -> false;
+        true -> case e >= n of {
+            true -> parts == 3;
+            false -> case parts >= 3 of { true -> false; false -> ipv4_parts(s, e + 1, n, parts + 1) }
+        }
+    }
+}
+
+// only digits and dots: such a host must be an IPv4 literal, not a name
+fn numeric(s: string) -> boolean { all_bytes(s, 0, length_bytes(s), 4) }
+
+// a domain name: labels of 1 to 63 bytes, not starting or ending with `-`, at least one label
+fn domain(s: string) -> boolean {
+    n: int64 <- length_bytes(s);
+    n >= 1 and n <= 253 and all_bytes(s, 0, n, 1) and labels_ok(s, 0, n)
+}
+
+fn labels_ok(s: string, i: int64, n: int64) -> boolean {
+    e: int64 <- find(s, i, n, 46);
+    good: boolean <- e > i and e - i <= 63 and vw_etf@at(s, i) != 45 and vw_etf@at(s, e - 1) != 45;
+    case good of {
+        false -> false;
+        true -> case e >= n of { true -> true; false -> labels_ok(s, e + 1, n) }
+    }
+}
+
+fn hexval(b: int64) -> int64 {
+    case b >= 48 and b <= 57 of {
+        true -> b - 48;
+        false -> case b >= 97 and b <= 102 of {
+            true -> b - 87;
+            false -> case b >= 65 and b <= 70 of { true -> b - 55; false -> 0 - 1 }
+        }
+    }
+}
+
+// percent-decoding of s[i..n): the bytes, or (false, _) when a `%` is not followed by two hex digits
+fn unpercent(s: string, i: int64, n: int64, acc: List[int64, mem(normal)]) -> (boolean, List[int64, mem(normal)]) {
+    sequence proc[mem(normal)]
+        out: (boolean, List[int64, mem(normal)]) <- case i >= n of {
+            true -> (true, vw_etf@rev_i(acc));
+            false -> {
+                b: int64 <- vw_etf@at(s, i);
+                case b == 37 of {
+                    false -> unpercent(s, i + 1, n, prepend[int64, mem(normal)](b, acc));
+                    true -> case i + 2 < n of {
+                        false -> (false, acc);
+                        true -> {
+                            h: int64 <- hexval(vw_etf@at(s, i + 1));
+                            l: int64 <- hexval(vw_etf@at(s, i + 2));
+                            case h < 0 or l < 0 of {
+                                true -> (false, acc);
+                                false -> unpercent(s, i + 3, n, prepend[int64, mem(normal)](h * 16 + l, acc))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    produces pure out end
+}
+
+fn decode_arg(s: string, i: int64, n: int64) -> (boolean, string) {
+    sequence proc[mem(normal), transport]
+        e: List[int64, mem(normal)] <- empty[int64, mem(normal)]();
+        r: (boolean, List[int64, mem(normal)]) <- unpercent(s, i, n, e);
+        (good: boolean, bs: List[int64, mem(normal)]) <- r;
+        out: string <- bytes_of(bs)
+    produces pure (good, out) end
+}
+
+// the arguments of the query s[i..n), in order, or (false, _) on a bad percent escape
+fn args_of(s: string, i: int64, n: int64, acc: List[string, mem(normal)]) -> (boolean, List[string, mem(normal)]) {
+    sequence proc[mem(normal)]
+        out: (boolean, List[string, mem(normal)]) <- case i >= n of {
+            true -> (true, vw_etf@rev_s(acc));
+            false -> {
+                e: int64 <- find(s, i, n, 38);
+                eq: int64 <- find(s, i, e, 61);
+                from: int64 <- case eq < e of { true -> eq + 1; false -> i };
+                d: (boolean, string) <- decode_arg(s, from, e);
+                (good: boolean, v: string) <- d;
+                case good of {
+                    false -> (false, acc);
+                    true -> case e >= n of {
+                        true -> (true, vw_etf@rev_s(prepend[string, mem(normal)](v, acc)));
+                        false -> args_of(s, e + 1, n, prepend[string, mem(normal)](v, acc))
+                    }
+                }
+            }
+        }
+    produces pure out end
+}
+
+fn refused(why: string) -> { ok: boolean, why: string, host: string, port: int64, name: string, args: List[string, mem(normal)] } {
+    sequence proc[mem(normal)]
+        e: List[string, mem(normal)] <- empty[string, mem(normal)]();
+        r: { ok: boolean, why: string, host: string, port: int64, name: string, args: List[string, mem(normal)] } <- { ok: false, why: why, host: "", port: 0, name: "", args: e }
+    produces pure r end
+}
+
+// host[:port] of the authority a: (host, port), the port 0 when the text is bad, the default when none is given
+fn host_port(a: string, default_port: int64) -> (string, int64) {
+    n: int64 <- length_bytes(a);
+    case n > 0 and vw_etf@at(a, 0) == 91 of {
+        true -> {
+            close: int64 <- find(a, 1, n, 93);
+            h: string <- lower(vw_etf@cut(a, 0, case close < n of { true -> close + 1; false -> n }));
+            good: boolean <- close < n and close > 1 and all_bytes(lower(a), 1, close, 3);
+            rest: int64 <- close + 1;
+            case good of {
+                false -> ("", 0);
+                true -> case rest >= n of {
+                    true -> (h, default_port);
+                    false -> case vw_etf@at(a, rest) == 58 of {
+                        true -> (h, port_of(a, rest + 1, n));
+                        false -> ("", 0)
+                    }
+                }
+            }
+        };
+        false -> {
+            colon: int64 <- find(a, 0, n, 58);
+            h: string <- lower(vw_etf@cut(a, 0, colon));
+            good: boolean <- ipv4(h) or (domain(h) and not numeric(h));
+            case good of {
+                false -> ("", 0);
+                true -> case colon >= n of {
+                    true -> (h, default_port);
+                    false -> (h, port_of(a, colon + 1, n))
+                }
+            }
+        }
+    }
+}
+
+fn port_of(a: string, i: int64, n: int64) -> int64 {
+    case n > i and n - i <= 5 and all_bytes(a, i, n, 2) of {
+        false -> 0;
+        true -> {
+            p: int64 <- digits_value(a, i, n, 0);
+            case p >= 1 and p <= 65535 of { true -> p; false -> 0 }
+        }
+    }
+}
+
+// Parses text as the person or a command gave it. default_port is the configured default (section 11).
+fn parse(text: string, default_port: int64) -> { ok: boolean, why: string, host: string, port: int64, name: string, args: List[string, mem(normal)] } {
+    total: int64 <- length_bytes(text);
+    i: int64 <- trim_start(text, 0, total);
+    n: int64 <- trim_end(text, i, total);
+    case n - i < 9 of {
+        true -> refused("This is not a tempus:// address.");
+        false -> case lower(vw_etf@cut(text, i, i + 9)) == "tempus://" of {
+            false -> refused("Only tempus:// addresses can be opened.");
+            true -> after_scheme(text, i + 9, n, default_port)
+        }
+    }
+}
+
+fn after_scheme(s: string, i: int64, n: int64, default_port: int64) -> { ok: boolean, why: string, host: string, port: int64, name: string, args: List[string, mem(normal)] } {
+    case find(s, i, n, 35) < n or find(s, i, n, 32) < n of {
+        true -> refused("The address holds a space or a #, which an address cannot hold.");
+        false -> {
+            slash: int64 <- find(s, i, n, 47);
+            hp: (string, int64) <- host_port(vw_etf@cut(s, i, slash), default_port);
+            (host: string, port: int64) <- hp;
+            case port == 0 of {
+                true -> refused("The host or port of the address is not valid.");
+                false -> case slash >= n of {
+                    true -> refused("The address names no name after the host.");
+                    false -> after_host(s, slash + 1, n, host, port)
+                }
+            }
+        }
+    }
+}
+
+fn after_host(s: string, i: int64, n: int64, host: string, port: int64) -> { ok: boolean, why: string, host: string, port: int64, name: string, args: List[string, mem(normal)] } {
+    q: int64 <- find(s, i, n, 63);
+    good_name: boolean <- q > i and q - i <= 64 and all_bytes(s, i, q, 0);
+    case good_name of {
+        false -> refused("The name in the address must be 1 to 64 characters of a-z, 0-9 and _.");
+        true -> {
+            name: string <- vw_etf@cut(s, i, q);
+            got: (boolean, List[string, mem(normal)]) <- query(s, q, n);
+            (good: boolean, args: List[string, mem(normal)]) <- got;
+            case good of {
+                false -> refused("An argument in the address has a bad % escape.");
+                true -> { ok: true, why: "", host: host, port: port, name: name, args: args }
+            }
+        }
+    }
+}
+
+fn query(s: string, q: int64, n: int64) -> (boolean, List[string, mem(normal)]) {
+    sequence proc[mem(normal)]
+        e: List[string, mem(normal)] <- empty[string, mem(normal)]();
+        out: (boolean, List[string, mem(normal)]) <- case q + 1 >= n of {
+            true -> (true, e);
+            false -> args_of(s, q + 1, n, e)
+        }
+    produces pure out end
+}
+
+fn unreserved(b: int64) -> boolean {
+    (b >= 48 and b <= 57) or (b >= 65 and b <= 90) or (b >= 97 and b <= 122) or b == 45 or b == 46 or b == 95 or b == 126
+}
+
+fn pct(s: string, i: int64, n: int64, acc: string) -> string {
+    case i >= n of {
+        true -> acc;
+        false -> {
+            b: int64 <- vw_etf@at(s, i);
+            piece: string <- case unreserved(b) of {
+                true -> vw_etf@byte1(b);
+                false -> concat(vw_etf@byte1(37), concat(vw_etf@byte1(hexdig(b / 16)), vw_etf@byte1(hexdig(b % 16))))
+            };
+            pct(s, i + 1, n, concat(acc, piece))
+        }
+    }
+}
+
+fn hexdig(d: int64) -> int64 { case d < 10 of { true -> 48 + d; false -> 55 + d } }
+
+fn query_text(args: List[string, mem(normal)], k: int64, acc: string) -> string {
+    case args of {
+        []: List[string, mem(normal)] -> acc;
+        [a: string, rest: List[string, mem(normal)]] -> {
+            sep: string <- case k == 0 of { true -> "?"; false -> "&" };
+            query_text(rest, k + 1, concat(acc, concat(concat(concat(sep, "a"), vw_etf@num(k)), concat("=", pct(a, 0, length_bytes(a), "")))))
+        };
+        _: List[string, mem(normal)] -> acc
+    }
+}
+
+// The canonical text of a parsed address: the port written only when it is not 481.
+fn canon(a: { ok: boolean, why: string, host: string, port: int64, name: string, args: List[string, mem(normal)] }) -> string {
+    hp: string <- case a.port == 481 of { true -> a.host; false -> concat(concat(a.host, ":"), vw_etf@num(a.port)) };
+    concat(concat(concat(concat("tempus://", hp), "/"), a.name), query_text(a.args, 0, ""))
+}
+
+// A host as a network file writes it (network-file 4): a domain name or an IP literal, IPv6 bare or in brackets. The
+// canonical form (lower case, IPv6 in brackets, as addresses carry it), or "" when it is neither.
+fn host_text(h0: string) -> string {
+    h: string <- lower(h0);
+    n: int64 <- length_bytes(h);
+    case n == 0 of {
+        true -> "";
+        false -> case vw_etf@at(h, 0) == 91 of {
+            true -> case n > 2 and vw_etf@at(h, n - 1) == 93 and all_bytes(h, 1, n - 1, 3) of { true -> h; false -> "" };
+            false -> case find(h, 0, n, 58) < n of {
+                true -> case all_bytes(h, 0, n, 3) of { true -> concat(concat("[", h), "]"); false -> "" };
+                false -> case ipv4(h) or (domain(h) and not numeric(h)) of { true -> h; false -> "" }
+            }
+        }
+    }
+}

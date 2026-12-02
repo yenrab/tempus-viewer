@@ -1,0 +1,215 @@
+// ETF for the core's own messages: writing commands for the host (host-interface/v1.md section 3) and reading the tag
+// of an event. Commands are written here byte by byte, because one command may hold a list of items of many shapes
+// (a region's content), which one typed encode cannot write; each item is written once, when it is checked, and kept as
+// its bytes. Map keys are written in name order, as Silica's encode writes them (host-interface 10.1).
+//
+// A message is 131, then {Tag, Map}: 104 2, the tag atom, the map. Writers here return a TERM without the 131; msg/2 adds
+// it to a whole message.
+module vw_etf;
+
+export at/2;
+export cut/3;
+export byte1/1;
+export w_atom/1;
+export w_bin/1;
+export w_int/1;
+export w_bool/1;
+export w_map/2;
+export w_list/2;
+export w_tuple2/2;
+export msg/2;
+export w_pair/2;
+export join/1;
+export event_tag/1;
+export num/1;
+export rev_i/1;
+export rev_s/1;
+export len_s/1;
+export cons_s/2;
+export cons_i/2;
+export none_s/0;
+export none_i/0;
+
+fn at(s: string, i: int64) -> int64 {
+    sequence proc[transport]
+        b: int64 <- byte_at(s, i)
+    produces pure b end
+}
+
+fn cut(s: string, start: int64, stop: int64) -> string {
+    sequence proc[mem(normal), transport]
+        out: string <- byte_slice(s, start, stop)
+    produces pure out end
+}
+
+fn join(parts: List[string, mem(normal)]) -> string {
+    sequence proc[mem(normal), transport]
+        out: string <- join_bytes(parts)
+    produces pure out end
+}
+
+fn byte1(n: int64) -> string {
+    sequence proc[mem(normal), transport]
+        l: List[int64, mem(normal)] <- [n];
+        out: string <- bytes_of(l)
+    produces pure out end
+}
+
+fn be32(n: int64) -> string {
+    sequence proc[mem(normal), transport]
+        l: List[int64, mem(normal)] <- [(n / 16777216) % 256, (n / 65536) % 256, (n / 256) % 256, n % 256];
+        out: string <- bytes_of(l)
+    produces pure out end
+}
+
+// SMALL_ATOM_UTF8_EXT; every atom the core writes is a name it knows, under 256 bytes
+fn w_atom(name: string) -> string {
+    concat(concat(byte1(119), byte1(length_bytes(name))), name)
+}
+
+// BINARY_EXT
+fn w_bin(s: string) -> string {
+    concat(concat(byte1(109), be32(length_bytes(s))), s)
+}
+
+// SMALL_INTEGER_EXT for 0..255, INTEGER_EXT for the signed 32-bit range, else SMALL_BIG_EXT with 8 digit bytes
+fn w_int(n: int64) -> string {
+    case n >= 0 and n < 256 of {
+        true -> concat(byte1(97), byte1(n));
+        false -> case n >= 0 - 2147483648 and n < 2147483648 of {
+            true -> concat(byte1(98), be32(case n < 0 of { true -> n + 4294967296; false -> n }));
+            false -> big(n)
+        }
+    }
+}
+
+fn big(n: int64) -> string {
+    sequence proc[mem(normal), transport]
+        neg: boolean <- n < 0;
+        m: int64 <- case neg of { true -> 0 - n; false -> n };
+        l: List[int64, mem(normal)] <- [110, 8, case neg of { true -> 1; false -> 0 }];
+        out: string <- concat(bytes_of(l), le8(m, 8))
+    produces pure out end
+}
+
+fn le8(m: int64, k: int64) -> string {
+    case k <= 0 of {
+        true -> "";
+        false -> concat(byte1(m % 256), le8(m / 256, k - 1))
+    }
+}
+
+fn w_bool(b: boolean) -> string {
+    case b of { true -> w_atom("true"); false -> w_atom("false") }
+}
+
+// MAP_EXT with n pairs, given as one string of key, value, key, value... in name order (pair/2 writes one)
+fn w_map(n: int64, pairs: string) -> string {
+    concat(concat(byte1(116), be32(n)), pairs)
+}
+
+fn w_pair(key: string, value: string) -> string {
+    concat(w_atom(key), value)
+}
+
+// LIST_EXT of n elements given as one string, NIL_EXT tail; NIL_EXT alone when empty
+fn w_list(n: int64, elems: string) -> string {
+    case n == 0 of {
+        true -> byte1(106);
+        false -> concat(concat(concat(byte1(108), be32(n)), elems), byte1(106))
+    }
+}
+
+fn w_tuple2(a: string, b: string) -> string {
+    concat(concat(concat(byte1(104), byte1(2)), a), b)
+}
+
+// a whole message: 131, {Tag, Map}
+fn msg(tag: string, map_term: string) -> string {
+    concat(byte1(131), w_tuple2(w_atom(tag), map_term))
+}
+
+// The tag of an event {Tag, Map}, or "" when the bytes do not start that way. Only the start is read: the actor the
+// event goes to decodes it whole, with its own type.
+fn event_tag(b: string) -> string {
+    len: int64 <- length_bytes(b);
+    case len < 6 of {
+        true -> "";
+        false -> case at(b, 0) == 131 and at(b, 1) == 104 and at(b, 2) == 2 of {
+            true -> atom_name_at(b, len, 3);
+            false -> ""
+        }
+    }
+}
+
+fn atom_name_at(b: string, len: int64, p: int64) -> string {
+    t: int64 <- at(b, p);
+    case t == 119 or t == 115 of {
+        true -> {
+            n: int64 <- at(b, p + 1);
+            case p + 2 + n > len of { true -> ""; false -> cut(b, p + 2, p + 2 + n) }
+        };
+        false -> case (t == 118 or t == 100) and p + 3 <= len of {
+            true -> {
+                n: int64 <- at(b, p + 1) * 256 + at(b, p + 2);
+                case p + 3 + n > len of { true -> ""; false -> cut(b, p + 3, p + 3 + n) }
+            };
+            false -> ""
+        }
+    }
+}
+
+fn digits(n: int64, acc: string) -> string {
+    case n < 10 of {
+        true -> concat(byte1(48 + n), acc);
+        false -> digits(n / 10, concat(byte1(48 + n % 10), acc))
+    }
+}
+
+// decimal text of n
+fn num(n: int64) -> string {
+    case n < 0 of { true -> concat("-", digits(0 - n, "")); false -> digits(n, "") }
+}
+
+// ---- lists (Silica has no generic reverse or length) ----
+fn none_s() -> List[string, mem(normal)] {
+    sequence proc[mem(normal)]
+        e: List[string, mem(normal)] <- empty[string, mem(normal)]()
+    produces pure e end
+}
+fn none_i() -> List[int64, mem(normal)] {
+    sequence proc[mem(normal)]
+        e: List[int64, mem(normal)] <- empty[int64, mem(normal)]()
+    produces pure e end
+}
+fn cons_s(x: string, l: List[string, mem(normal)]) -> List[string, mem(normal)] {
+    sequence proc[mem(normal)]
+        r: List[string, mem(normal)] <- prepend[string, mem(normal)](x, l)
+    produces pure r end
+}
+fn cons_i(x: int64, l: List[int64, mem(normal)]) -> List[int64, mem(normal)] {
+    sequence proc[mem(normal)]
+        r: List[int64, mem(normal)] <- prepend[int64, mem(normal)](x, l)
+    produces pure r end
+}
+fn rev_s_onto(l: List[string, mem(normal)], acc: List[string, mem(normal)]) -> List[string, mem(normal)] {
+    case l of {
+        []: List[string, mem(normal)] -> acc;
+        [h: string, t: List[string, mem(normal)]] -> rev_s_onto(t, cons_s(h, acc))
+    }
+}
+fn rev_s(l: List[string, mem(normal)]) -> List[string, mem(normal)] { rev_s_onto(l, none_s()) }
+fn rev_i_onto(l: List[int64, mem(normal)], acc: List[int64, mem(normal)]) -> List[int64, mem(normal)] {
+    case l of {
+        []: List[int64, mem(normal)] -> acc;
+        [h: int64, t: List[int64, mem(normal)]] -> rev_i_onto(t, cons_i(h, acc))
+    }
+}
+fn rev_i(l: List[int64, mem(normal)]) -> List[int64, mem(normal)] { rev_i_onto(l, none_i()) }
+fn len_s_from(l: List[string, mem(normal)], n: int64) -> int64 {
+    case l of {
+        []: List[string, mem(normal)] -> n;
+        [_h: string, t: List[string, mem(normal)]] -> len_s_from(t, n + 1)
+    }
+}
+fn len_s(l: List[string, mem(normal)]) -> int64 { len_s_from(l, 0) }

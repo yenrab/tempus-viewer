@@ -1,0 +1,60 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Name and identifiers are placeholders (requirement 13.1.7). -->
+<plist version="1.0">
+<dict>
+    <key>CFBundleName</key><string>TEMPUS Viewer</string>
+    <key>CFBundleDisplayName</key><string>TEMPUS Viewer</string>
+    <key>CFBundleIdentifier</key><string>com.example.tempus-viewer</string>
+    <key>CFBundleExecutable</key><string>TempusViewer</string>
+    <key>CFBundlePackageType</key><string>APPL</string>
+    <key>CFBundleShortVersionString</key><string>0.1</string>
+    <key>CFBundleVersion</key><string>1</string>
+    <key>LSMinimumSystemVersion</key><string>26.0</string>
+    <key>NSPrincipalClass</key><string>NSApplication</string>
+    <key>NSHighResolutionCapable</key><true/>
+    <key>CFBundleURLTypes</key>
+    <array>
+        <dict>
+            <key>CFBundleURLName</key><string>com.example.tempus-viewer.address</string>
+            <key>CFBundleURLSchemes</key><array><string>tempus</string></array>
+        </dict>
+    </array>
+    <key>UTExportedTypeDeclarations</key>
+    <array>
+        <dict>
+            <key>UTTypeIdentifier</key><string>com.example.tempus-viewer.network</string>
+            <key>UTTypeDescription</key><string>TEMPUS Network</string>
+            <key>UTTypeConformsTo</key><array><string>public.data</string></array>
+            <key>UTTypeTagSpecification</key><dict><key>public.filename-extension</key><array><string>tempusnet</string></array></dict>
+        </dict>
+        <dict>
+            <key>UTTypeIdentifier</key><string>com.example.tempus-viewer.key</string>
+            <key>UTTypeDescription</key><string>TEMPUS Key</string>
+            <key>UTTypeConformsTo</key><array><string>public.data</string></array>
+            <key>UTTypeTagSpecification</key><dict><key>public.filename-extension</key><array><string>tempuskey</string></array></dict>
+        </dict>
+        <dict>
+            <key>UTTypeIdentifier</key><string>com.example.tempus-viewer.pass</string>
+            <key>UTTypeDescription</key><string>TEMPUS Pass</string>
+            <key>UTTypeConformsTo</key><array><string>public.data</string></array>
+            <key>UTTypeTagSpecification</key><dict><key>public.filename-extension</key><array><string>tempuspass</string></array></dict>
+        </dict>
+    </array>
+    <key>CFBundleDocumentTypes</key>
+    <array>
+        <dict>
+            <key>CFBundleTypeName</key><string>TEMPUS Network</string>
+            <key>CFBundleTypeRole</key><string>Viewer</string>
+            <key>LSHandlerRank</key><string>Owner</string>
+            <key>LSItemContentTypes</key><array><string>com.example.tempus-viewer.network</string></array>
+        </dict>
+        <dict>
+            <key>CFBundleTypeName</key><string>TEMPUS Pass</string>
+            <key>CFBundleTypeRole</key><string>Viewer</string>
+            <key>LSHandlerRank</key><string>Owner</string>
+            <key>LSItemContentTypes</key><array><string>com.example.tempus-viewer.pass</string></array>
+        </dict>
+    </array>
+</dict>
+</plist>

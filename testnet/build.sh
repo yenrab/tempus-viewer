@@ -27,40 +27,6 @@ set -eu
 t0=$(date +%s)
 here=$(cd "$(dirname "$0")" && pwd)
 : "${SILICA_ROOT:=$here/.deps/silica}"
-repo=Silica-Language-and-Compiler/silica
-if [ -z "${SILICA_RELEASE:-}" ]; then
-    SILICA_RELEASE=$(curl -fsSL "https://api.github.com/repos/$repo/releases/latest" | python3 -c 'import json,sys; print(json.load(sys.stdin)["tag_name"])') \
-        || { echo "could not look up the latest Silica release; set SILICA_RELEASE"; exit 2; }
-fi
-case "$SILICA_RELEASE" in
-    compiler-*) SILICA_COMMIT=${SILICA_RELEASE#compiler-} ;;
-    *) echo "SILICA_RELEASE must be a release tag, compiler-<commit>: $SILICA_RELEASE"; exit 2 ;;
-esac
-if [ -z "${SILICA_COMPILER:-}" ]; then
-    case "$(uname -s)-$(uname -m)" in
-        Darwin-arm64) plat=macos-applesilicon ;;
-        Linux-aarch64) plat=linux-aarch64 ;;
-        Linux-x86_64) plat=linux-x86_64 ;;
-        *) echo "no Silica release compiler for $(uname -s) $(uname -m)"; exit 2 ;;
-    esac
-    cdir="$here/.deps/compiler/$SILICA_COMMIT"
-    SILICA_COMPILER=$(ls "$cdir"/silica-*-"$plat" 2>/dev/null | head -1)
-    if [ -z "$SILICA_COMPILER" ]; then
-        # the plain compiler for this machine: silica-<n>-<platform>, not a cross compiler (silica-<n>-<target>-<platform>)
-        url=$(curl -fsSL "https://api.github.com/repos/$repo/releases/tags/$SILICA_RELEASE" | PLAT=$plat python3 -c '
-import json, os, re, sys
-names = [a for a in json.load(sys.stdin)["assets"] if re.fullmatch(r"silica-[0-9]+-" + os.environ["PLAT"], a["name"])]
-print(names[0]["browser_download_url"] if len(names) == 1 else "")') || url=
-        [ -n "$url" ] || { echo "release $SILICA_RELEASE has no single compiler asset for $plat"; exit 2; }
-        mkdir -p "$cdir"
-        curl -fsSL -o "$cdir/${url##*/}.part" "$url" || { echo "download failed: $url"; exit 2; }
-        mv "$cdir/${url##*/}.part" "$cdir/${url##*/}"
-        chmod +x "$cdir/${url##*/}"
-        SILICA_COMPILER="$cdir/${url##*/}"
-    fi
-fi
-export SILICA_COMPILER
-echo "Silica release $SILICA_RELEASE, compiler $SILICA_COMPILER"
 : "${BEES_ROOT:=$here/.deps/project-bees}"
 for root in "$SILICA_ROOT" "$BEES_ROOT"; do
     case "$root" in
@@ -70,14 +36,9 @@ for root in "$SILICA_ROOT" "$BEES_ROOT"; do
     esac
 done
 mkdir -p "$(dirname "$SILICA_ROOT")" "$(dirname "$BEES_ROOT")"
+SILICA_DEPS="$here/.deps"
+. "$here/../tools/silica_release.sh"
 export SILICA_ROOT BEES_ROOT
-[ -x "$SILICA_COMPILER" ] || { echo "no compiler at $SILICA_COMPILER"; exit 2; }
-if [ ! -d "$SILICA_ROOT/.git" ]; then
-    git clone -q https://github.com/Silica-Language-and-Compiler/silica "$SILICA_ROOT"
-fi
-git -C "$SILICA_ROOT" cat-file -e "$SILICA_COMMIT^{commit}" 2>/dev/null || git -C "$SILICA_ROOT" fetch -q origin --tags
-git -C "$SILICA_ROOT" checkout -q "$SILICA_COMMIT"
-[ "$(git -C "$SILICA_ROOT" rev-parse HEAD)" = "$SILICA_COMMIT" ] || { echo "SILICA_ROOT is not at $SILICA_COMMIT"; exit 2; }
 echo "Silica at $(git -C "$SILICA_ROOT" log -1 --format='%h %ad' --date=short)"
 [ -d "$SILICA_ROOT/compiler/stdlib" ] || { echo "no compiler/stdlib in $SILICA_ROOT"; exit 2; }
 if [ -n "${BEES_SOURCE:-}" ]; then

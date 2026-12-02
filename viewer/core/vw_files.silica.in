@@ -1,0 +1,250 @@
+// Checking network, key and pass files (network-file/v1.md sections 3, 4, 5.4 and 7). Each file is one ETF map with atom
+// keys, walked by position (vw_term, OI-28). A refused file changes nothing; the first problem found is named.
+// Unknown keys are ignored (3.4). What needs keys the core does not hold (the token's signature) is checked by the host.
+module vw_files;
+use vw_etf;
+use vw_term;
+use vw_address;
+
+export check/1;
+export none_net/0;
+export peer_keys/1;
+
+fn file_max() -> int64 { 65536 }
+
+fn none_peers() -> $PEERS$ {
+    sequence proc[mem(normal)]
+        e: $PEERS$ <- empty[$PEER$, mem(normal)]()
+    produces pure e end
+}
+
+fn none_net() -> $NETF$ { { id: "", label: "", kid: "", pkey: "", bridges: none_peers(), sentinels: none_peers() } }
+
+fn refuse(why: string) -> $FILE$ { { ok: false, why: why, kind: "", net: none_net(), token: "", sub: "" } }
+
+fn cons_peer(x: $PEER$, l: $PEERS$) -> $PEERS$ {
+    sequence proc[mem(normal)]
+        r: $PEERS$ <- prepend[$PEER$, mem(normal)](x, l)
+    produces pure r end
+}
+
+fn rev_peers(l: $PEERS$, acc: $PEERS$) -> $PEERS$ {
+    case l of {
+        []: $PEERS$ -> acc;
+        [h: $PEER$, t: $PEERS$] -> rev_peers(t, cons_peer(h, acc))
+    }
+}
+
+// "host:port" of each peer, for matching addresses (4: a tempus:// address belongs to the network of its bridge)
+fn peer_keys(l: $PEERS$) -> List[string, mem(normal)] {
+    case l of {
+        []: $PEERS$ -> vw_etf@none_s();
+        [h: $PEER$, t: $PEERS$] -> vw_etf@cons_s(concat(concat(h.host, ":"), vw_etf@num(h.port)), peer_keys(t))
+    }
+}
+
+fn has_key(l: List[string, mem(normal)], k: string) -> boolean {
+    case l of {
+        []: List[string, mem(normal)] -> false;
+        [h: string, t: List[string, mem(normal)]] -> case h == k of { true -> true; false -> has_key(t, k) }
+    }
+}
+
+// two peers with the same host and port (4)
+fn dup(l: List[string, mem(normal)]) -> boolean {
+    case l of {
+        []: List[string, mem(normal)] -> false;
+        [h: string, t: List[string, mem(normal)]] -> case has_key(t, h) of { true -> true; false -> dup(t) }
+    }
+}
+
+fn text_ok(s: string, p: int64, lo: int64, hi: int64) -> boolean {
+    vw_term@bin_ok(s, p) and length_bytes(vw_term@bval(s, p)) >= lo and length_bytes(vw_term@bval(s, p)) <= hi and vw_term@utf8_ok(vw_term@bval(s, p))
+}
+
+fn bytes_ok(s: string, p: int64, lo: int64, hi: int64) -> boolean {
+    vw_term@bin_ok(s, p) and length_bytes(vw_term@bval(s, p)) >= lo and length_bytes(vw_term@bval(s, p)) <= hi
+}
+
+fn id_bytes_ok(s: string, i: int64, n: int64) -> boolean {
+    case i >= n of {
+        true -> true;
+        false -> {
+            b: int64 <- vw_etf@at(s, i);
+            good: boolean <- (b >= 97 and b <= 122) or (b >= 48 and b <= 57) or b == 46 or b == 45 or b == 95;
+            good and id_bytes_ok(s, i + 1, n)
+        }
+    }
+}
+
+// Checks a file's bytes. The kind is taken from the file's `kind`, not its name (3.3).
+fn check(b: string) -> $FILE$ {
+    case length_bytes(b) > file_max() of {
+        true -> refuse("The file is larger than 64 KB.");
+        false -> case length_bytes(b) < 2 or vw_etf@at(b, 0) != 131 of {
+            true -> refuse("This is not a TEMPUS network, key or pass file.");
+            false -> {
+                e: int64 <- vw_term@skip(b, 1, 0, 8, false);
+                case e != length_bytes(b) of {
+                    true -> refuse("The file holds something other than maps, lists, text, numbers and names, or is cut short.");
+                    false -> case vw_term@tag_at(b, 1) != 116 of {
+                        true -> refuse("This is not a TEMPUS network, key or pass file.");
+                        false -> by_format(b)
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn by_format(b: string) -> $FILE$ {
+    f: int64 <- vw_term@map_get(b, 1, "format");
+    k: int64 <- vw_term@map_get(b, 1, "kind");
+    case f < 0 or not vw_term@int_ok(b, f) of {
+        true -> refuse("The file has no format number.");
+        false -> case vw_term@ival(b, f) > 1 of {
+            true -> refuse("This file needs a newer viewer.");
+            false -> case vw_term@ival(b, f) < 1 or k < 0 or not vw_term@is_atom(b, k) of {
+                true -> refuse("This is not a TEMPUS network, key or pass file.");
+                false -> by_kind(b, vw_term@atm(b, k))
+            }
+        }
+    }
+}
+
+fn by_kind(b: string, kind: string) -> $FILE$ {
+    case kind == "tempus_network" of {
+        true -> network(b);
+        false -> case kind == "tempus_pass" of {
+            true -> pass(b);
+            false -> case kind == "tempus_key" of {
+                true -> { ok: true, why: "", kind: "key", net: none_net(), token: "", sub: "" };
+                false -> refuse("This is not a TEMPUS network, key or pass file.")
+            }
+        }
+    }
+}
+
+// ---- the network file (4)
+
+fn network(b: string) -> $FILE$ {
+    i: int64 <- vw_term@map_get(b, 1, "id");
+    l: int64 <- vw_term@map_get(b, 1, "label");
+    pr: int64 <- vw_term@map_get(b, 1, "producer");
+    case i < 0 or not bytes_ok(b, i, 1, 64) or not id_bytes_ok(vw_term@bval(b, i), 0, length_bytes(vw_term@bval(b, i))) of {
+        true -> refuse("id is not 1 to 64 characters of a-z, 0-9, ., - and _.");
+        false -> case l < 0 or not text_ok(b, l, 1, 64) of {
+            true -> refuse("label is not text of 1 to 64 bytes.");
+            false -> case pr < 0 or vw_term@tag_at(b, pr) != 116 of {
+                true -> refuse("producer is missing or not a map.");
+                false -> producer(b, vw_term@bval(b, i), vw_term@bval(b, l), pr)
+            }
+        }
+    }
+}
+
+fn producer(b: string, id: string, label: string, pr: int64) -> $FILE$ {
+    k: int64 <- vw_term@map_get(b, pr, "kid");
+    y: int64 <- vw_term@map_get(b, pr, "key");
+    case k < 0 or not bytes_ok(b, k, 1, 64) of {
+        true -> refuse("producer: kid is not 1 to 64 bytes.");
+        false -> case y < 0 or not bytes_ok(b, y, 32, 32) of {
+            true -> refuse("producer: key is not 32 bytes.");
+            false -> peers(b, id, label, vw_term@bval(b, k), vw_term@bval(b, y))
+        }
+    }
+}
+
+fn peers(b: string, id: string, label: string, kid: string, pkey: string) -> $FILE$ {
+    bp: int64 <- vw_term@map_get(b, 1, "bridges");
+    sp: int64 <- vw_term@map_get(b, 1, "sentinels");
+    bn: int64 <- vw_term@list_count(b, bp);
+    sn: int64 <- case sp < 0 of { true -> 0; false -> vw_term@list_count(b, sp) };
+    case bp < 0 or bn < 1 or bn > 16 or vw_term@tag_at(b, bp) != 108 of {
+        true -> refuse("bridges is not a list of 1 to 16 bridges.");
+        false -> case sn < 0 or sn > 16 or (sn > 0 and vw_term@tag_at(b, sp) != 108) of {
+            true -> refuse("sentinels is not a list of up to 16 sentinels.");
+            false -> {
+                br: ($PEERS$, string) <- read_peers(b, vw_term@list_first(b, bp), bn, 1, "bridge", false, none_peers());
+                (bridges: $PEERS$, bwhy: string) <- br;
+                sr: ($PEERS$, string) <- case sn == 0 of {
+                    true -> (none_peers(), "");
+                    false -> read_peers(b, vw_term@list_first(b, sp), sn, 1, "sentinel", true, none_peers())
+                };
+                (sentinels: $PEERS$, swhy: string) <- sr;
+                case bwhy != "" of {
+                    true -> refuse(bwhy);
+                    false -> case swhy != "" of {
+                        true -> refuse(swhy);
+                        false -> case dup(peer_keys(bridges)) of {
+                            true -> refuse("Two bridges have the same host and port.");
+                            false -> case dup(peer_keys(sentinels)) of {
+                                true -> refuse("Two sentinels have the same host and port.");
+                                false -> { ok: true, why: "", kind: "network", net: { id: id, label: label, kid: kid, pkey: pkey, bridges: bridges, sentinels: sentinels }, token: "", sub: "" }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// n peers from position p; k counts them for messages ("bridge 2: ...")
+fn read_peers(b: string, p: int64, n: int64, k: int64, what: string, ipv4_only: boolean, acc: $PEERS$) -> ($PEERS$, string) {
+    case n <= 0 of {
+        true -> (rev_peers(acc, none_peers()), "");
+        false -> {
+            r: ($PEER$, string) <- read_peer(b, p, concat(concat(what, " "), vw_etf@num(k)), ipv4_only);
+            (peer: $PEER$, why: string) <- r;
+            case why != "" of {
+                true -> (acc, why);
+                false -> read_peers(b, vw_term@skip(b, p, 0, 8, false), n - 1, k + 1, what, ipv4_only, cons_peer(peer, acc))
+            }
+        }
+    }
+}
+
+fn read_peer(b: string, p: int64, name: string, ipv4_only: boolean) -> ($PEER$, string) {
+    nothing: $PEER$ <- { host: "", port: 0, cert: "" };
+    h: int64 <- vw_term@map_get(b, p, "host");
+    o: int64 <- vw_term@map_get(b, p, "port");
+    c: int64 <- vw_term@map_get(b, p, "cert");
+    host: string <- case h >= 0 and text_ok(b, h, 1, 253) of { true -> vw_address@host_text(vw_term@bval(b, h)); false -> "" };
+    port: int64 <- case o < 0 of { true -> 481; false -> case vw_term@int_ok(b, o) of { true -> vw_term@ival(b, o); false -> 0 } };
+    case vw_term@tag_at(b, p) != 116 of {
+        true -> (nothing, concat(name, ": not a map."));
+        false -> case host == "" or (ipv4_only and not vw_address@ipv4(host)) of {
+            true -> (nothing, concat(name, case ipv4_only of { true -> ": host is not an IPv4 address."; false -> ": host is not a domain name or an IP address." }));
+            false -> case port < 1 or port > 65535 of {
+                true -> (nothing, concat(name, ": port is not 1 to 65535."));
+                false -> case c < 0 or not bytes_ok(b, c, 1, 4096) of {
+                    true -> (nothing, concat(name, ": cert is not 1 to 4096 bytes."));
+                    false -> ({ host: host, port: port, cert: vw_term@bval(b, c) }, "")
+                }
+            }
+        }
+    }
+}
+
+// ---- the pass file (7): the token is 64 signature bytes, then the ETF payload #{kid, sub, typ, nbf, exp}
+
+fn pass(b: string) -> $FILE$ {
+    t: int64 <- vw_term@map_get(b, 1, "token");
+    case t < 0 or not bytes_ok(b, t, 65, 1024) of {
+        true -> refuse("token is not 65 to 1024 bytes.");
+        false -> {
+            tok: string <- vw_term@bval(b, t);
+            case vw_etf@at(tok, 64) != 131 or vw_term@skip(tok, 65, 0, 2, false) != length_bytes(tok) or vw_term@tag_at(tok, 65) != 116 of {
+                true -> refuse("The pass's token is not well formed.");
+                false -> {
+                    s: int64 <- vw_term@map_get(tok, 65, "sub");
+                    case s < 0 or not bytes_ok(tok, s, 32, 32) of {
+                        true -> refuse("The pass's token names no key.");
+                        false -> { ok: true, why: "", kind: "pass", net: none_net(), token: tok, sub: vw_term@bval(tok, s) }
+                    }
+                }
+            }
+        }
+    }
+}

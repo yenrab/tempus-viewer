@@ -1,0 +1,261 @@
+// A structural reader of ETF bytes (OI-28): the core walks replies and files by position instead of decoding them into
+// one Silica type, which typed decode cannot do for open maps and unknown tags (vocabulary/v1.md section 8).
+//
+// A position points at a TAG byte. Every function checks positions against the length before it reads (byte_at out of
+// range ends the actor) and answers a negative number instead of failing:
+//   -2 truncated   -4 not data (a tag outside the allowed set, an improper list, a big integer over 64 bits)
+//   -6 too deep    -9 not UTF-8 (used by utf8_ok's callers)
+// The data allowed: integers within signed 64 bits (97, 98, 110 with at most 8 bytes), atoms (100, 115, 118, 119),
+// binaries (109), proper lists (106, 107, 108 with a 106 tail), maps (116), and tuples (104, 105) when `tuples` is true.
+// Floats, pids, ports, references, funs, bit binaries, compressed terms and improper lists are not data (vocabulary 2.1,
+// network-file 3.1).
+module vw_term;
+use vw_etf;
+
+export skip/5;
+export tag_at/2;
+export map_get/3;
+export map_count/2;
+export list_count/2;
+export list_first/2;
+export tuple_arity/2;
+export tuple_first/2;
+export bval/2;
+export bin_ok/2;
+export int_ok/2;
+export ival/2;
+export atm/2;
+export is_atom/2;
+export utf8_ok/1;
+
+fn at(s: string, i: int64) -> int64 { vw_etf@at(s, i) }
+
+fn rd16(s: string, p: int64) -> int64 { at(s, p) * 256 + at(s, p + 1) }
+
+fn rd32(s: string, p: int64) -> int64 { at(s, p) * 16777216 + at(s, p + 1) * 65536 + at(s, p + 2) * 256 + at(s, p + 3) }
+
+// p when p is inside or at the end of the bytes, else truncated
+fn within(len: int64, p: int64) -> int64 { case p > len of { true -> 0 - 2; false -> p } }
+
+fn tag_at(s: string, p: int64) -> int64 {
+    case p >= 0 and p < length_bytes(s) of { true -> at(s, p); false -> 0 - 2 }
+}
+
+// The position just after the term at p, or a negative code. depth: containers above it; dmax: the most allowed.
+fn skip(s: string, p: int64, depth: int64, dmax: int64, tuples: boolean) -> int64 {
+    len: int64 <- length_bytes(s);
+    case p < 0 or p >= len of {
+        true -> 0 - 2;
+        false -> one(s, len, p, at(s, p), depth, dmax, tuples)
+    }
+}
+
+fn one(s: string, len: int64, p: int64, t: int64, depth: int64, dmax: int64, tuples: boolean) -> int64 {
+    case t of {
+        97 -> within(len, p + 2);
+        98 -> within(len, p + 5);
+        110 -> case p + 3 > len of {
+            true -> 0 - 2;
+            false -> case at(s, p + 1) > 8 of { true -> 0 - 4; false -> within(len, p + 3 + at(s, p + 1)) }
+        };
+        119 -> case p + 2 > len of { true -> 0 - 2; false -> within(len, p + 2 + at(s, p + 1)) };
+        115 -> case p + 2 > len of { true -> 0 - 2; false -> within(len, p + 2 + at(s, p + 1)) };
+        118 -> case p + 3 > len of { true -> 0 - 2; false -> within(len, p + 3 + rd16(s, p + 1)) };
+        100 -> case p + 3 > len of { true -> 0 - 2; false -> within(len, p + 3 + rd16(s, p + 1)) };
+        109 -> case p + 5 > len of { true -> 0 - 2; false -> within(len, p + 5 + rd32(s, p + 1)) };
+        106 -> within(len, p + 1);
+        107 -> case p + 3 > len of { true -> 0 - 2; false -> within(len, p + 3 + rd16(s, p + 1)) };
+        108 -> case p + 5 > len of {
+            true -> 0 - 2;
+            false -> {
+                e: int64 <- inside(s, len, p + 5, rd32(s, p + 1), depth, dmax, tuples);
+                case e < 0 of {
+                    true -> e;
+                    false -> case e < len and at(s, e) == 106 of { true -> e + 1; false -> case e >= len of { true -> 0 - 2; false -> 0 - 4 } }
+                }
+            }
+        };
+        116 -> case p + 5 > len of { true -> 0 - 2; false -> inside(s, len, p + 5, rd32(s, p + 1) * 2, depth, dmax, tuples) };
+        104 -> case tuples of {
+            false -> 0 - 4;
+            true -> case p + 2 > len of { true -> 0 - 2; false -> inside(s, len, p + 2, at(s, p + 1), depth, dmax, tuples) }
+        };
+        105 -> case tuples of {
+            false -> 0 - 4;
+            true -> case p + 5 > len of { true -> 0 - 2; false -> inside(s, len, p + 5, rd32(s, p + 1), depth, dmax, tuples) }
+        };
+        _: int64 -> 0 - 4
+    }
+}
+
+// the `count` terms of a container whose first is at p, one level deeper; the count is checked against the bytes left
+// (every term is at least one byte) before anything is read
+fn inside(s: string, len: int64, p: int64, count: int64, depth: int64, dmax: int64, tuples: boolean) -> int64 {
+    case depth + 1 > dmax of {
+        true -> 0 - 6;
+        false -> case count > len - p of {
+            true -> 0 - 2;
+            false -> seq(s, len, p, count, depth + 1, dmax, tuples)
+        }
+    }
+}
+
+fn seq(s: string, len: int64, p: int64, count: int64, depth: int64, dmax: int64, tuples: boolean) -> int64 {
+    case count <= 0 of {
+        true -> p;
+        false -> {
+            r: int64 <- case p >= len of { true -> 0 - 2; false -> one(s, len, p, at(s, p), depth, dmax, tuples) };
+            case r < 0 of { true -> r; false -> seq(s, len, r, count - 1, depth, dmax, tuples) }
+        }
+    }
+}
+
+// ---- reading a term that skip has already checked (positions are trusted from here on)
+
+fn map_count(s: string, p: int64) -> int64 { case tag_at(s, p) == 116 of { true -> rd32(s, p + 1); false -> 0 - 4 } }
+
+// The position of the value whose key is the atom `key` in the map at p, or -1 when absent (-4 when p is no map).
+// A key that is not an atom is passed over.
+fn map_get(s: string, p: int64, key: string) -> int64 {
+    case tag_at(s, p) == 116 of {
+        false -> 0 - 4;
+        true -> pairs_find(s, p + 5, rd32(s, p + 1), key)
+    }
+}
+
+fn pairs_find(s: string, p: int64, n: int64, key: string) -> int64 {
+    case n <= 0 of {
+        true -> 0 - 1;
+        false -> {
+            v: int64 <- skip(s, p, 0, 1000, true);
+            case v < 0 of {
+                true -> v;
+                false -> case is_atom(s, p) and atm(s, p) == key of {
+                    true -> v;
+                    false -> pairs_find(s, skip(s, v, 0, 1000, true), n - 1, key)
+                }
+            }
+        }
+    }
+}
+
+// the number of elements of the proper list at p (-4 when it is no list)
+fn list_count(s: string, p: int64) -> int64 {
+    t: int64 <- tag_at(s, p);
+    case t == 106 of {
+        true -> 0;
+        false -> case t == 108 of { true -> rd32(s, p + 1); false -> case t == 107 of { true -> rd16(s, p + 1); false -> 0 - 4 } }
+    }
+}
+
+// the position of the first element of a LIST_EXT list (a STRING_EXT list's elements are bytes, read with at/2)
+fn list_first(s: string, p: int64) -> int64 { case tag_at(s, p) == 108 of { true -> p + 5; false -> 0 - 4 } }
+
+fn tuple_arity(s: string, p: int64) -> int64 {
+    t: int64 <- tag_at(s, p);
+    case t == 104 of { true -> at(s, p + 1); false -> case t == 105 of { true -> rd32(s, p + 1); false -> 0 - 4 } }
+}
+
+fn tuple_first(s: string, p: int64) -> int64 {
+    t: int64 <- tag_at(s, p);
+    case t == 104 of { true -> p + 2; false -> case t == 105 of { true -> p + 5; false -> 0 - 4 } }
+}
+
+fn bin_ok(s: string, p: int64) -> boolean { tag_at(s, p) == 109 }
+
+// the bytes of the binary at p ("" when it is none: test with bin_ok first)
+fn bval(s: string, p: int64) -> string {
+    case tag_at(s, p) == 109 of { true -> vw_etf@cut(s, p + 5, p + 5 + rd32(s, p + 1)); false -> "" }
+}
+
+fn int_ok(s: string, p: int64) -> boolean {
+    t: int64 <- tag_at(s, p);
+    t == 97 or t == 98 or (t == 110 and big_fits(s, p))
+}
+
+// a SMALL_BIG_EXT fits int64 when its magnitude is below 2^63 (or exactly 2^63 when negative; refused here for simplicity)
+fn big_fits(s: string, p: int64) -> boolean {
+    n: int64 <- at(s, p + 1);
+    n < 8 or (n == 8 and at(s, p + 3 + 7) < 128)
+}
+
+fn ival(s: string, p: int64) -> int64 {
+    t: int64 <- tag_at(s, p);
+    case t == 97 of {
+        true -> at(s, p + 1);
+        false -> case t == 98 of {
+            true -> {
+                u: int64 <- rd32(s, p + 1);
+                case u >= 2147483648 of { true -> u - 4294967296; false -> u }
+            };
+            false -> case t == 110 of {
+                true -> {
+                    m: int64 <- le(s, p + 3, at(s, p + 1) - 1, 0);
+                    case at(s, p + 2) == 1 of { true -> 0 - m; false -> m }
+                };
+                false -> 0
+            }
+        }
+    }
+}
+
+// little-endian digits from the most significant (index k) down
+fn le(s: string, base: int64, k: int64, acc: int64) -> int64 {
+    case k < 0 of { true -> acc; false -> le(s, base, k - 1, acc * 256 + at(s, base + k)) }
+}
+
+fn is_atom(s: string, p: int64) -> boolean {
+    t: int64 <- tag_at(s, p);
+    t == 119 or t == 115 or t == 118 or t == 100
+}
+
+// the name of the atom at p ("" when it is none)
+fn atm(s: string, p: int64) -> string {
+    t: int64 <- tag_at(s, p);
+    case t == 119 or t == 115 of {
+        true -> vw_etf@cut(s, p + 2, p + 2 + at(s, p + 1));
+        false -> case t == 118 or t == 100 of { true -> vw_etf@cut(s, p + 3, p + 3 + rd16(s, p + 1)); false -> "" }
+    }
+}
+
+// ---- UTF-8 (RFC 3629: no overlong forms, no surrogates, nothing above U+10FFFF)
+
+fn utf8_ok(s: string) -> boolean { utf8_from(s, 0, length_bytes(s)) }
+
+fn cont(s: string, i: int64) -> boolean { b: int64 <- at(s, i); b >= 128 and b < 192 }
+
+fn utf8_from(s: string, i: int64, n: int64) -> boolean {
+    case i >= n of {
+        true -> true;
+        false -> {
+            b: int64 <- at(s, i);
+            case b < 128 of {
+                true -> utf8_from(s, i + 1, n);
+                false -> case b >= 194 and b <= 223 of {
+                    true -> i + 1 < n and cont(s, i + 1) and utf8_from(s, i + 2, n);
+                    false -> case b >= 224 and b <= 239 of {
+                        true -> i + 2 < n and three_ok(s, i, b) and utf8_from(s, i + 3, n);
+                        false -> case b >= 240 and b <= 244 of {
+                            true -> i + 3 < n and four_ok(s, i, b) and utf8_from(s, i + 4, n);
+                            false -> false
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn three_ok(s: string, i: int64, b: int64) -> boolean {
+    c: int64 <- at(s, i + 1);
+    lo: int64 <- case b == 224 of { true -> 160; false -> 128 };
+    hi: int64 <- case b == 237 of { true -> 159; false -> 191 };
+    c >= lo and c <= hi and cont(s, i + 2)
+}
+
+fn four_ok(s: string, i: int64, b: int64) -> boolean {
+    c: int64 <- at(s, i + 1);
+    lo: int64 <- case b == 240 of { true -> 144; false -> 128 };
+    hi: int64 <- case b == 244 of { true -> 143; false -> 191 };
+    c >= lo and c <= hi and cont(s, i + 2) and cont(s, i + 3)
+}

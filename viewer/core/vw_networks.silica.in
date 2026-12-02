@@ -1,0 +1,447 @@
+// The networks actor: the list of added networks, the imports of network and pass files, and what is kept across runs
+// (requirement 4, network-file/v1.md, host-interface/v1.md 6.4 and 7.4). It tells the host what it needs to admit the
+// viewer (`network`), what the network list window shows (`networks`), and the tabs which network each bridge belongs to.
+module vw_networks;
+use vw_etf;
+use vw_send;
+use vw_files;
+
+export networks/2;
+export empty_nw/0;
+
+// ---- state
+
+fn none_nets() -> $NETS$ {
+    sequence proc[mem(normal)]
+        e: $NETS$ <- empty[$NET$, mem(normal)]()
+    produces pure e end
+}
+
+fn none_pends() -> $PENDS$ {
+    sequence proc[mem(normal)]
+        e: $PENDS$ <- empty[$PEND$, mem(normal)]()
+    produces pure e end
+}
+
+fn empty_nw() -> $NW$ { { list: none_nets(), pend: none_pends(), ref: 0, now: 0 } }
+
+fn with_nw(st: $CS$, nw: $NW$) -> $CS$ { { n: st.n, tabs: st.tabs, nets: st.nets, nw: nw } }
+
+fn cons_net(x: $NET$, l: $NETS$) -> $NETS$ {
+    sequence proc[mem(normal)]
+        r: $NETS$ <- prepend[$NET$, mem(normal)](x, l)
+    produces pure r end
+}
+
+fn cons_pend(x: $PEND$, l: $PENDS$) -> $PENDS$ {
+    sequence proc[mem(normal)]
+        r: $PENDS$ <- prepend[$PEND$, mem(normal)](x, l)
+    produces pure r end
+}
+
+// the list with the network of this id replaced by x (or x added at the end when absent), in the same order
+fn put_net(l: $NETS$, x: $NET$) -> $NETS$ {
+    case l of {
+        []: $NETS$ -> cons_net(x, none_nets());
+        [h: $NET$, t: $NETS$] -> case h.id == x.id of { true -> cons_net(x, t); false -> cons_net(h, put_net(t, x)) }
+    }
+}
+
+fn drop_net(l: $NETS$, id: string) -> $NETS$ {
+    case l of {
+        []: $NETS$ -> l;
+        [h: $NET$, t: $NETS$] -> case h.id == id of { true -> t; false -> cons_net(h, drop_net(t, id)) }
+    }
+}
+
+fn none_net() -> $NET$ {
+    f: $NETF$ <- vw_files@none_net();
+    { id: "", name: "", label: "", kid: "", pkey: "", bridges: f.bridges, sentinels: f.sentinels, pub: "", token: "", nbf: 0, exp: 0, renew: false }
+}
+
+fn find_net(l: $NETS$, id: string) -> $NET$ {
+    case l of {
+        []: $NETS$ -> none_net();
+        [h: $NET$, t: $NETS$] -> case h.id == id of { true -> h; false -> find_net(t, id) }
+    }
+}
+
+fn find_by_pub(l: $NETS$, pub: string) -> $NET$ {
+    case l of {
+        []: $NETS$ -> none_net();
+        [h: $NET$, t: $NETS$] -> case h.pub == pub and pub != "" of { true -> h; false -> find_by_pub(t, pub) }
+    }
+}
+
+fn find_pend(l: $PENDS$, rf: int64) -> $PEND$ {
+    case l of {
+        []: $PENDS$ -> { ref: 0, what: "", net: none_net(), token: "" };
+        [h: $PEND$, t: $PENDS$] -> case h.ref == rf of { true -> h; false -> find_pend(t, rf) }
+    }
+}
+
+fn drop_pend(l: $PENDS$, rf: int64) -> $PENDS$ {
+    case l of {
+        []: $PENDS$ -> l;
+        [h: $PEND$, t: $PENDS$] -> case h.ref == rf of { true -> t; false -> cons_pend(h, drop_pend(t, rf)) }
+    }
+}
+
+fn has(l: List[string, mem(normal)], k: string) -> boolean {
+    case l of {
+        []: List[string, mem(normal)] -> false;
+        [h: string, t: List[string, mem(normal)]] -> case h == k of { true -> true; false -> has(t, k) }
+    }
+}
+
+fn any_shared(a: List[string, mem(normal)], b: List[string, mem(normal)]) -> string {
+    case a of {
+        []: List[string, mem(normal)] -> "";
+        [h: string, t: List[string, mem(normal)]] -> case has(b, h) of { true -> h; false -> any_shared(t, b) }
+    }
+}
+
+// a bridge of `bridges` that is already a bridge of another added network (5.1.1), or ""
+fn clash(l: $NETS$, id: string, bridges: List[string, mem(normal)]) -> string {
+    case l of {
+        []: $NETS$ -> "";
+        [h: $NET$, t: $NETS$] -> {
+            c: string <- case h.id == id of { true -> ""; false -> any_shared(bridges, vw_files@peer_keys(h.bridges)) };
+            case c != "" of { true -> c; false -> clash(t, id, bridges) }
+        }
+    }
+}
+
+// ---- commands
+
+fn notice(text: string) -> boolean {
+    vw_send@post(vw_etf@msg("notice", vw_etf@w_map(2, concat(vw_etf@w_pair("tab", vw_etf@w_int(0)), vw_etf@w_pair("text", vw_etf@w_bin(text))))))
+}
+
+fn post_ask(rf: int64, text: string, yes: string, key: string) -> boolean {
+    sequence proc[mem(normal), transport]
+        b: string <- encode((:etf), (:ask, { key: key, no: "Cancel", ref: rf, text: text, yes: yes }))
+    produces pure vw_send@post(b) end
+}
+
+fn post_make_key(rf: int64, id: string) -> boolean {
+    sequence proc[mem(normal), transport]
+        b: string <- encode((:etf), (:make_key, { network: id, ref: rf }))
+    produces pure vw_send@post(b) end
+}
+
+fn post_check_token(rf: int64, id: string, token: string) -> boolean {
+    sequence proc[mem(normal), transport]
+        b: string <- encode((:etf), (:check_token, { network: id, ref: rf, token: token }))
+    produces pure vw_send@post(b) end
+}
+
+fn post_forget(id: string) -> boolean {
+    sequence proc[mem(normal), transport]
+        b: string <- encode((:etf), (:forget_network, { network: id }))
+    produces pure vw_send@post(b) end
+}
+
+fn post_write_file(rf: int64, suggested: string, data: string) -> boolean {
+    sequence proc[mem(normal), transport]
+        b: string <- encode((:etf), (:write_file, { data: data, ref: rf, suggested: suggested }))
+    produces pure vw_send@post(b) end
+}
+
+// what the host needs to admit the viewer on one network (6.4); the token only when the pass is usable
+fn post_network(x: $NET$) -> boolean {
+    sequence proc[mem(normal), transport]
+        b: string <- encode((:etf), (:network, { bridges: x.bridges, name: x.name, network: x.id, producer: { key: x.pkey, kid: x.kid }, sentinels: x.sentinels, token: case x.renew of { true -> ""; false -> x.token } }))
+    produces pure vw_send@post(b) end
+}
+
+fn post_all(l: $NETS$) -> boolean {
+    case l of {
+        []: $NETS$ -> true;
+        [h: $NET$, t: $NETS$] -> post_network(h) and post_all(t)
+    }
+}
+
+fn state_of(x: $NET$, now: int64) -> :needs_pass | :ok | :expired | :needs_new_pass {
+    case x.renew of {
+        true -> :needs_new_pass;
+        false -> case x.token == "" of {
+            true -> :needs_pass;
+            false -> case x.exp <= now of { true -> :expired; false -> :ok }
+        }
+    }
+}
+
+fn rows(l: $NETS$, now: int64) -> List[{ exp: int64, label: string, name: string, network: string, producer_key: string, pub: string, state: :needs_pass | :ok | :expired | :needs_new_pass }, mem(normal)] {
+    sequence proc[mem(normal)]
+        out: List[{ exp: int64, label: string, name: string, network: string, producer_key: string, pub: string, state: :needs_pass | :ok | :expired | :needs_new_pass }, mem(normal)] <- case l of {
+            []: $NETS$ -> empty[{ exp: int64, label: string, name: string, network: string, producer_key: string, pub: string, state: :needs_pass | :ok | :expired | :needs_new_pass }, mem(normal)]();
+            [h: $NET$, t: $NETS$] -> prepend[{ exp: int64, label: string, name: string, network: string, producer_key: string, pub: string, state: :needs_pass | :ok | :expired | :needs_new_pass }, mem(normal)]({ exp: h.exp, label: h.label, name: h.name, network: h.id, producer_key: h.pkey, pub: h.pub, state: state_of(h, now) }, rows(t, now))
+        }
+    produces pure out end
+}
+
+// The network list window shows exactly this (6.4). Fingerprints are the host's to compute from the keys (Silica has
+// no SHA-512): producer_key and pub are sent instead of the fingerprints of host-interface 6.4.
+fn post_list(l: $NETS$, now: int64) -> boolean {
+    sequence proc[mem(normal), transport]
+        b: string <- encode((:etf), (:networks, { list: rows(l, now) }))
+    produces pure vw_send@post(b) end
+}
+
+fn views(l: $NETS$) -> $NETVS$ {
+    sequence proc[mem(normal)]
+        out: $NETVS$ <- case l of {
+            []: $NETS$ -> empty[$NETV$, mem(normal)]();
+            [h: $NET$, t: $NETS$] -> prepend[$NETV$, mem(normal)]({ id: h.id, name: h.name, hosts: vw_files@peer_keys(h.bridges) }, views(t))
+        }
+    produces pure out end
+}
+
+fn tell_tabs(l: $NETS$) -> boolean {
+    sequence proc[mem(normal), transport]
+        b: string <- encode((:etf), (:nets, { list: views(l) }))
+    produces pure vw_send@tell(:tabs, b) end
+}
+
+fn post_store(l: $NETS$) -> boolean {
+    sequence proc[mem(normal), transport]
+        v: string <- encode((:etf), l);
+        b: string <- encode((:etf), (:store, { key: "networks", value: v }))
+    produces pure vw_send@post(b) end
+}
+
+// after any change: keep it, tell the host and the tabs
+fn changed(nw: $NW$, x: $NET$) -> $NW$ {
+    _: boolean <- post_network(x);
+    _: boolean <- post_store(nw.list);
+    _: boolean <- post_list(nw.list, nw.now);
+    _: boolean <- tell_tabs(nw.list);
+    nw
+}
+
+// ---- events
+
+fn nets_event(msg: string) -> (:ok, $NETS_EV$) | (:rejected, atom) {
+    sequence proc[mem(normal), transport]
+        r: (:ok, $NETS_EV$) | (:rejected, atom) <- decode((:etf), msg, { max_bytes: 16777216, max_depth: 64 })
+    produces pure r end
+}
+
+fn stored_nets(v: string) -> (:ok, $NETS$) | (:rejected, atom) {
+    sequence proc[mem(normal), transport]
+        r: (:ok, $NETS$) | (:rejected, atom) <- decode((:etf), v, { max_bytes: 16777216, max_depth: 64 })
+    produces pure r end
+}
+
+fn kept(stored: List[{ key: string, value: string }, mem(normal)]) -> $NETS$ {
+    case stored of {
+        []: List[{ key: string, value: string }, mem(normal)] -> none_nets();
+        [h: { key: string, value: string }, t: List[{ key: string, value: string }, mem(normal)]] -> case h.key == "networks" of {
+            false -> kept(t);
+            true -> case stored_nets(h.value) of {
+                (:ok, l: $NETS$) -> l;
+                (:rejected, why: atom) -> none_nets()
+            }
+        }
+    }
+}
+
+fn networks(msg: string, st: $CS$) -> (:no_reply, $CS$) {
+    nw: $NW$ <- st.nw;
+    case nets_event(msg) of {
+        (:ok, (:start, s: { now: int64, stored: List[{ key: string, value: string }, mem(normal)] })) -> {
+            l: $NETS$ <- kept(s.stored);
+            _: boolean <- post_all(l);
+            _: boolean <- post_list(l, s.now);
+            _: boolean <- tell_tabs(l);
+            (:no_reply, with_nw(st, { list: l, pend: none_pends(), ref: nw.ref, now: s.now }))
+        };
+        (:ok, (:file, f: { data: string, name: string })) -> (:no_reply, with_nw(st, on_file(nw, vw_files@check(f.data))));
+        (:ok, (:confirm, c: { ref: int64, yes: boolean })) -> (:no_reply, with_nw(st, on_confirm(nw, find_pend(nw.pend, c.ref), c.yes)));
+        (:ok, (:key_made, k: { network: string, pub: string, ref: int64 })) -> (:no_reply, with_nw(st, on_key_made(nw, find_pend(nw.pend, k.ref), k.pub)));
+        (:ok, (:token_checked, t: { fields: $TOKEN_FIELDS$, now: int64, ref: int64, result: :ok | :bad_signature | :bad_form })) ->
+            (:no_reply, with_nw(st, on_token(nw, find_pend(nw.pend, t.ref), t.result, t.fields, t.now)));
+        (:ok, (:rename, r: { name: string, network: string })) -> (:no_reply, with_nw(st, on_rename(nw, find_net(nw.list, r.network), r.name)));
+        (:ok, (:remove_network, r: { network: string })) -> (:no_reply, with_nw(st, on_remove(nw, r.network)));
+        (:ok, (:export_key, e: { network: string })) -> (:no_reply, with_nw(st, on_export(nw, find_net(nw.list, e.network))));
+        (:ok, (:saved, s: { ref: int64, result: :ok | :failed })) -> {
+            _: boolean <- case s.result == :failed of { true -> notice("The key file was not saved."); false -> true };
+            (:no_reply, st)
+        };
+        (:rejected, why: atom) -> (:no_reply, st)
+    }
+}
+
+fn next(nw: $NW$) -> $NW$ { { list: nw.list, pend: nw.pend, ref: nw.ref + 1, now: nw.now } }
+
+fn waiting(nw: $NW$, p: $PEND$) -> $NW$ { { list: nw.list, pend: cons_pend(p, nw.pend), ref: nw.ref, now: nw.now } }
+
+fn on_file(nw0: $NW$, f: $FILE$) -> $NW$ {
+    nw: $NW$ <- next(nw0);
+    case f.ok of {
+        false -> { _: boolean <- notice(concat("The file was not imported. ", f.why)); nw0 };
+        true -> case f.kind == "key" of {
+            true -> { _: boolean <- notice("This is a key file. Send it to the network's owner, who returns a pass for it; a key file is not imported."); nw0 };
+            false -> case f.kind == "pass" of {
+                true -> on_pass(nw, f);
+                false -> on_network(nw, f.net)
+            }
+        }
+    }
+}
+
+fn describe(x: $NETF$) -> string {
+    b: List[string, mem(normal)] <- vw_files@peer_keys(x.bridges);
+    s: List[string, mem(normal)] <- vw_files@peer_keys(x.sentinels);
+    concat(concat(concat(concat(concat("Bridges: ", joined(b)), ". Sentinels: "), case vw_etf@len_s(s) == 0 of { true -> "none"; false -> joined(s) }), ". "),
+           "This file is trusted only as far as the place it came from. The producer key's fingerprint is shown below; compare it with the network's owner if you can.")
+}
+
+fn joined(l: List[string, mem(normal)]) -> string {
+    case l of {
+        []: List[string, mem(normal)] -> "";
+        [h: string, t: List[string, mem(normal)]] -> case vw_etf@len_s(t) == 0 of { true -> h; false -> concat(concat(h, ", "), joined(t)) }
+    }
+}
+
+fn from_file(x: $NETF$, old: $NET$) -> $NET$ {
+    renew: boolean <- old.renew or (old.id != "" and old.pkey != x.pkey and old.token != "");
+    { id: x.id, name: case old.id == "" of { true -> x.label; false -> old.name }, label: x.label, kid: x.kid, pkey: x.pkey, bridges: x.bridges, sentinels: x.sentinels, pub: old.pub, token: old.token, nbf: old.nbf, exp: old.exp, renew: renew }
+}
+
+fn on_network(nw: $NW$, x: $NETF$) -> $NW$ {
+    old: $NET$ <- find_net(nw.list, x.id);
+    c: string <- clash(nw.list, x.id, vw_files@peer_keys(x.bridges));
+    case c != "" of {
+        true -> { _: boolean <- notice(concat(concat("The file was not imported. Its bridge ", c), " is already a bridge of another network you have added.")); nw };
+        false -> case old.id == "" of {
+            true -> {
+                _: boolean <- post_ask(nw.ref, concat(concat(concat("Add the network “", x.label), "”? "), describe(x)), "Add Network", x.pkey);
+                waiting(nw, { ref: nw.ref, what: "add", net: from_file(x, old), token: "" })
+            };
+            false -> {
+                key_note: string <- case old.pkey != x.pkey of { true -> " The network's producer key has changed: its pass will no longer work, and a new pass is needed."; false -> "" };
+                _: boolean <- post_ask(nw.ref, concat(concat(concat(concat(concat("Update the network “", old.name), "” from this file?"), key_note), " "), describe(x)), "Update", x.pkey);
+                waiting(nw, { ref: nw.ref, what: "update", net: from_file(x, old), token: "" })
+            }
+        }
+    }
+}
+
+fn on_confirm(nw0: $NW$, p: $PEND$, yes: boolean) -> $NW$ {
+    nw: $NW$ <- { list: nw0.list, pend: drop_pend(nw0.pend, p.ref), ref: nw0.ref, now: nw0.now };
+    case p.what == "" or not yes of {
+        true -> nw;
+        false -> case p.what == "add" of {
+            true -> {
+                _: boolean <- post_make_key(p.ref, p.net.id);
+                waiting(nw, { ref: p.ref, what: "key", net: p.net, token: "" })
+            };
+            false -> case p.what == "update" of {
+                true -> {
+                    l: $NETS$ <- put_net(nw.list, p.net);
+                    changed({ list: l, pend: nw.pend, ref: nw.ref, now: nw.now }, p.net)
+                };
+                false -> nw
+            }
+        }
+    }
+}
+
+fn on_key_made(nw0: $NW$, p: $PEND$, pub: string) -> $NW$ {
+    nw: $NW$ <- { list: nw0.list, pend: drop_pend(nw0.pend, p.ref), ref: nw0.ref, now: nw0.now };
+    case p.what == "key" and length_bytes(pub) == 32 of {
+        false -> nw;
+        true -> {
+            x: $NET$ <- { id: p.net.id, name: p.net.name, label: p.net.label, kid: p.net.kid, pkey: p.net.pkey, bridges: p.net.bridges, sentinels: p.net.sentinels, pub: pub, token: "", nbf: 0, exp: 0, renew: false };
+            _: boolean <- notice(concat(concat("Added “", x.name), "”. It needs a pass: send the network's owner your key (Export My Key in the network list), then import the pass they return."));
+            changed({ list: put_net(nw.list, x), pend: nw.pend, ref: nw.ref, now: nw.now }, x)
+        }
+    }
+}
+
+fn on_pass(nw: $NW$, f: $FILE$) -> $NW$ {
+    x: $NET$ <- find_by_pub(nw.list, f.sub);
+    case x.id == "" of {
+        true -> { _: boolean <- notice("The pass was not imported: it is for a key this viewer does not hold."); nw };
+        false -> {
+            _: boolean <- post_check_token(nw.ref, x.id, f.token);
+            waiting(nw, { ref: nw.ref, what: "pass", net: x, token: f.token })
+        }
+    }
+}
+
+fn on_token(nw0: $NW$, p: $PEND$, result: :ok | :bad_signature | :bad_form, t: $TOKEN_FIELDS$, now: int64) -> $NW$ {
+    nw: $NW$ <- { list: nw0.list, pend: drop_pend(nw0.pend, p.ref), ref: nw0.ref, now: now };
+    x: $NET$ <- find_net(nw.list, p.net.id);
+    why: string <- case p.what != "pass" or x.id == "" of {
+        true -> "-";
+        false -> case result == :bad_signature of {
+            true -> "its signature does not verify with the network's producer key.";
+            false -> case result == :bad_form of {
+                true -> "its token is not well formed.";
+                false -> case t.kid != x.kid of {
+                    true -> "it was signed under another producer key than the one in the network file.";
+                    false -> case t.typ != "tempus_edge" of {
+                        true -> "it is not a pass for a viewer (an edge).";
+                        false -> case t.sub != x.pub of {
+                            true -> "it is for another key.";
+                            false -> case t.exp <= now of { true -> "it has expired."; false -> "" }
+                        }
+                    }
+                }
+            }
+        }
+    };
+    case why == "-" of {
+        true -> nw;
+        false -> case why != "" of {
+            true -> { _: boolean <- notice(concat("The pass was not imported: ", why)); nw };
+            false -> {
+                y: $NET$ <- { id: x.id, name: x.name, label: x.label, kid: x.kid, pkey: x.pkey, bridges: x.bridges, sentinels: x.sentinels, pub: x.pub, token: p.token, nbf: t.nbf, exp: t.exp, renew: false };
+                _: boolean <- notice(concat(concat("The pass for “", x.name), case t.nbf > now of { true -> "” was imported. It is not valid yet; the network list shows when it becomes valid."; false -> "” was imported." }));
+                changed({ list: put_net(nw.list, y), pend: nw.pend, ref: nw.ref, now: nw.now }, y)
+            }
+        }
+    }
+}
+
+fn on_rename(nw: $NW$, x: $NET$, name: string) -> $NW$ {
+    case x.id == "" or length_bytes(name) < 1 or length_bytes(name) > 64 of {
+        true -> nw;
+        false -> {
+            y: $NET$ <- { id: x.id, name: name, label: x.label, kid: x.kid, pkey: x.pkey, bridges: x.bridges, sentinels: x.sentinels, pub: x.pub, token: x.token, nbf: x.nbf, exp: x.exp, renew: x.renew };
+            changed({ list: put_net(nw.list, y), pend: nw.pend, ref: nw.ref, now: nw.now }, y)
+        }
+    }
+}
+
+fn on_remove(nw: $NW$, id: string) -> $NW$ {
+    case find_net(nw.list, id).id == "" of {
+        true -> nw;
+        false -> {
+            l: $NETS$ <- drop_net(nw.list, id);
+            _: boolean <- post_forget(id);
+            _: boolean <- post_store(l);
+            _: boolean <- post_list(l, nw.now);
+            _: boolean <- tell_tabs(l);
+            { list: l, pend: nw.pend, ref: nw.ref, now: nw.now }
+        }
+    }
+}
+
+// The key file (network-file 5.4): #{format => 1, kind => tempus_key, network => Id, key => Pub}
+fn key_file(x: $NET$) -> string {
+    sequence proc[mem(normal), transport]
+        b: string <- encode((:etf), { format: 1, key: x.pub, kind: :tempus_key, network: x.id })
+    produces pure b end
+}
+
+fn on_export(nw0: $NW$, x: $NET$) -> $NW$ {
+    nw: $NW$ <- next(nw0);
+    case x.id == "" or x.pub == "" of {
+        true -> nw0;
+        false -> { _: boolean <- post_write_file(nw0.ref, concat(x.id, ".tempuskey"), key_file(x)); nw }
+    }
+}

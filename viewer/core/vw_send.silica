@@ -1,0 +1,17 @@
+// Sending: commands to the host through the poster, and messages to the core's actors by registered name.
+module vw_send;
+
+export post/1;
+export tell/2;
+
+fn post(cmd: string) -> boolean {
+    sequence proc[concurrency]
+        r: boolean <- cast_dangerous_registered(:dangerous_poster, cmd impl ActorMessage {})
+    produces pure r end
+}
+
+fn tell(name: atom, m: string) -> boolean {
+    sequence proc[concurrency]
+        r: boolean <- cast_registered(name, m impl ActorMessage {})
+    produces pure r end
+}

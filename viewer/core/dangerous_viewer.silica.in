@@ -1,0 +1,338 @@
+// The viewer's core: main, the failure reporter and the root supervisor with its children (host-interface/v1.md).
+//
+// The root supervisor (one_for_one, at most 5 restarts in 60 s) holds:
+//   :dangerous_poster   FFI worker: hands one command to the host (viewer_post)
+//   :dangerous_poller   FFI worker: takes the next event from the host (viewer_next_event, at most 250 ms), gives it to the
+//                       router, asks itself again
+//   :pump               keeps the poller running after a restart (requirement 2.11; the OI-27 spike's pump)
+//   :router             reads the tag of each event and gives the event to the actor that owns it
+//   :networks           the network list (network-file/v1.md; phase 1 milestone 2)
+//   :tabs               every tab: its address, its render, its history
+// Every message between actors is one ETF term in a string (the host's messages pass through as they came), and every
+// child has the same state type ($CS$), because a supervisor's children share one message type and one state type; each
+// actor uses its own fields. Actors find each other by registered name, which follows a restart.
+//
+// The failure reporter is registered before anything starts (E2236). It is not supervised, so it never sends by name
+// (requirement 2.12): it finds its relay through the registry and casts to the reference. Its `report` command reaches the
+// host through a poster of its own. The root supervisor's own report (it gave up) ends the program with status 70
+// (requirement 2.10). An orderly stop (`quit`) ends it with 0 after `core_stopping` is posted (host-interface section 8).
+module dangerous_viewer;
+
+use Supervisor;
+use vw_etf;
+use vw_address;
+use vw_send;
+use vw_networks;
+
+impl ViewerRootSup for Supervisor;
+
+wrapper_meta "dangerous_exposure_source/host/viewer_host_wrapper.meta";
+
+foreign c_wrapper "viewer_next_event"
+fn next_event_raw() -> { tag: int64, text_ptr: uint8, text_len: uint64, error_code: int64 };
+
+foreign c_wrapper "viewer_post"
+fn post_raw(text_ptr: uint8, text_len: uint64) -> { tag: int64, text_ptr: uint8, text_len: uint64, error_code: int64 };
+
+// ---- configuration (requirement 11: every limit is a configuration value; phase 1 keeps the starting values here)
+
+fn default_port() -> int64 { 481 }
+
+// ---- commands to the host (host-interface section 6)
+
+fn cmd_core_ready() -> string { vw_etf@msg("core_ready", vw_etf@w_map(0, "")) }
+
+fn cmd_core_stopping() -> string { vw_etf@msg("core_stopping", vw_etf@w_map(0, "")) }
+
+fn cmd_notice(tab: int64, text: string) -> string {
+    vw_etf@msg("notice", vw_etf@w_map(2, concat(vw_etf@w_pair("tab", vw_etf@w_int(tab)), vw_etf@w_pair("text", vw_etf@w_bin(text)))))
+}
+
+fn cmd_report(reason: string, who: string) -> string {
+    vw_etf@msg("report", vw_etf@w_map(2, concat(vw_etf@w_pair("actor", vw_etf@w_atom(who)), vw_etf@w_pair("reason", vw_etf@w_atom(reason)))))
+}
+
+fn post(cmd: string) -> boolean { vw_send@post(cmd) }
+
+fn tell(name: atom, m: string) -> boolean { vw_send@tell(name, m) }
+
+// ---- the FFI workers
+
+// After posting `core_stopping` the poster ends the program: the host has been told, and main returns 0 (section 8).
+fn poster(msg: string, st: $CS$) -> (:no_reply, $CS$) {
+    sequence proc[external_danger, concurrency]
+        _: string <- post_raw(msg);
+        _: boolean <- case msg == cmd_core_stopping() of { true -> cast_exit(0); false -> true }
+    produces
+        pure (:no_reply, st)
+    end
+}
+
+// state n 0: not looping (just started); 1: looping. A guarded FFI call must be in the function's root sequence (E3012),
+// so both messages ("poll" and the pump's "kick") share one body.
+fn poller(msg: string, st: $CS$) -> (:no_reply, $CS$) {
+    sequence proc[external_danger, concurrency]
+        go: boolean <- msg == "poll";
+        ev: string <- case go of { true -> next_event_raw(); false -> "" };
+        _: boolean <- case length_bytes(ev) > 0 of { true -> cast_registered(:router, ev impl ActorMessage {}); false -> true };
+        _: boolean <- case go of { true -> cast_registered(:pump, "alive" impl ActorMessage {}); false -> true };
+        _: boolean <- case go or st.n == 0 of { true -> cast(self(), "poll" impl ActorMessage {}); false -> true }
+    produces
+        pure (:no_reply, { n: 1, tabs: st.tabs, nets: st.nets, nw: st.nw })
+    end
+}
+
+// state n 0: no timer armed (just started); 1: the timer loop runs. Every 300 ms it kicks the poller.
+fn pump(msg: string, st: $CS$) -> (:no_reply, $CS$) {
+    case msg == "tick" of {
+        true -> {
+            sequence proc[concurrency]
+                _: boolean <- cast_dangerous_registered(:dangerous_poller, "kick" impl ActorMessage {});
+                _: timer_ref <- send_after(300, self(), "tick" impl ActorMessage {})
+            produces
+                pure (:no_reply, { n: 1, tabs: st.tabs, nets: st.nets, nw: st.nw })
+            end
+        };
+        false -> case st.n == 0 of {
+            true -> {
+                sequence proc[concurrency]
+                    _: timer_ref <- send_after(0, self(), "tick" impl ActorMessage {})
+                produces
+                    pure (:no_reply, { n: 1, tabs: st.tabs, nets: st.nets, nw: st.nw })
+                end
+            };
+            false -> (:no_reply, st)
+        }
+    }
+}
+
+// ---- the router
+
+fn owner(tag: string) -> string {
+    case tag == "start" or tag == "file" or tag == "confirm" or tag == "rename" or tag == "remove_network" or tag == "key_made" or tag == "token_checked" or tag == "saved" or tag == "export_key" of {
+        true -> "networks";
+        false -> case tag == "tab_opened" or tag == "tab_closed" or tag == "address" or tag == "resync" of {
+            true -> "tabs";
+            false -> case tag == "quit" of { true -> "quit"; false -> "" }
+        }
+    }
+}
+
+fn router(msg: string, st: $CS$) -> (:no_reply, $CS$) {
+    who: string <- owner(vw_etf@event_tag(msg));
+    _: boolean <- case who == "networks" of {
+        true -> tell(:networks, msg);
+        false -> case who == "tabs" of {
+            true -> tell(:tabs, msg);
+            false -> case who == "quit" of { true -> post(cmd_core_stopping()); false -> true }
+        }
+    };
+    (:no_reply, { n: st.n + 1, tabs: st.tabs, nets: st.nets, nw: st.nw })
+}
+
+// ---- the tabs
+
+fn tabs_event(msg: string) -> (:ok, $TABS_EV$) | (:rejected, atom) {
+    sequence proc[mem(normal), transport]
+        r: (:ok, $TABS_EV$) | (:rejected, atom) <- decode((:etf), msg, { max_bytes: 1048576, max_depth: 64 })
+    produces pure r end
+}
+
+fn tab_add(t: $TAB$, l: $TABS$) -> $TABS$ {
+    sequence proc[mem(normal)]
+        r: $TABS$ <- prepend[$TAB$, mem(normal)](t, l)
+    produces pure r end
+}
+
+fn tabs_without(l: $TABS$, tab: int64) -> $TABS$ {
+    case l of {
+        []: $TABS$ -> l;
+        [h: $TAB$, rest: $TABS$] -> case h.tab == tab of {
+            true -> tabs_without(rest, tab);
+            false -> tab_add(h, tabs_without(rest, tab))
+        }
+    }
+}
+
+fn hosts_have(l: List[string, mem(normal)], key: string) -> boolean {
+    case l of {
+        []: List[string, mem(normal)] -> false;
+        [h: string, rest: List[string, mem(normal)]] -> case h == key of { true -> true; false -> hosts_have(rest, key) }
+    }
+}
+
+// the id of the added network one of whose bridges is host:port, or ""
+fn network_of(nets: $NETVS$, key: string) -> string {
+    case nets of {
+        []: $NETVS$ -> "";
+        [h: $NETV$, rest: $NETVS$] -> case hosts_have(h.hosts, key) of { true -> h.id; false -> network_of(rest, key) }
+    }
+}
+
+fn net_name(nets: $NETVS$, id: string) -> string {
+    case nets of {
+        []: $NETVS$ -> id;
+        [h: $NETV$, rest: $NETVS$] -> case h.id == id of { true -> h.name; false -> net_name(rest, id) }
+    }
+}
+
+fn go_to(st: $CS$, tab: int64, text: string) -> $CS$ {
+    a: $ADDR$ <- vw_address@parse(text, default_port());
+    net: string <- case a.ok of {
+        true -> network_of(st.nets, concat(concat(a.host, ":"), vw_etf@num(a.port)));
+        false -> ""
+    };
+    _: boolean <- case a.ok of {
+        false -> post(cmd_notice(tab, a.why));
+        true -> case net == "" of {
+            true -> post(cmd_notice(tab, concat(concat("No network you have added has a bridge at ", a.host), ". Add the network with File > Import Network or Pass, then try again.")));
+            false -> post(cmd_notice(tab, concat(concat("This address is on the network “", net_name(st.nets, net)), "”. Requests are not built yet (phase 1, milestone 3).")))
+        }
+    };
+    st
+}
+
+fn tabs(msg: string, st: $CS$) -> (:no_reply, $CS$) {
+    case tabs_event(msg) of {
+        (:ok, (:tab_opened, o: { ref: int64, tab: int64, window: int64 })) ->
+            (:no_reply, { n: st.n, tabs: tab_add({ tab: o.tab, window: o.window, address: "" }, tabs_without(st.tabs, o.tab)), nets: st.nets, nw: st.nw });
+        (:ok, (:tab_closed, c: { tab: int64 })) ->
+            (:no_reply, { n: st.n, tabs: tabs_without(st.tabs, c.tab), nets: st.nets, nw: st.nw });
+        (:ok, (:address, a: { tab: int64, text: string })) -> (:no_reply, go_to(st, a.tab, a.text));
+        (:ok, (:resync, r: {})) -> (:no_reply, st);
+        (:ok, (:nets, v: { list: $NETVS$ })) -> (:no_reply, { n: st.n, tabs: st.tabs, nets: v.list, nw: st.nw });
+        (:rejected, why: atom) -> (:no_reply, st)
+    }
+}
+
+// ---- the root supervisor
+
+fn empty_state() -> $CS$ {
+    sequence proc[mem(normal)]
+        t: $TABS$ <- empty[$TAB$, mem(normal)]();
+        nv: $NETVS$ <- empty[$NETV$, mem(normal)]()
+    produces pure { n: 0, tabs: t, nets: nv, nw: vw_networks@empty_nw() } end
+}
+
+fn init(initial_state: $CS$) -> ($FLAGS$, List[$SPEC$, mem(normal)]) {
+    sequence proc[mem(normal)]
+        z: $CS$ <- empty_state();
+        flags: $FLAGS$ <- { strategy: :one_for_one, allowed_restart_count: 5, restarts_time_frame: 60 };
+        children: List[$SPEC$, mem(normal)] <- [
+            { id: :dangerous_poster, agent_type: :worker, initial_state: z, behavior: poster, restart: :permanent, shutdown: 0, flavor: :dangerous, state_policy: state_policy(:keep_state_area) },
+            { id: :router, agent_type: :worker, initial_state: z, behavior: router, restart: :permanent, shutdown: 0, flavor: :plain, state_policy: state_policy(:keep_state_area) },
+            { id: :networks, agent_type: :worker, initial_state: z, behavior: vw_networks@networks, restart: :permanent, shutdown: 0, flavor: :plain, state_policy: state_policy(:keep_state_area) },
+            { id: :tabs, agent_type: :worker, initial_state: z, behavior: tabs, restart: :permanent, shutdown: 0, flavor: :plain, state_policy: state_policy(:keep_state_area) },
+            { id: :pump, agent_type: :worker, initial_state: z, behavior: pump, restart: :permanent, shutdown: 0, flavor: :plain, state_policy: state_policy(:keep_state_area) },
+            { id: :dangerous_poller, agent_type: :worker, initial_state: z, behavior: poller, restart: :permanent, shutdown: 0, flavor: :dangerous, state_policy: state_policy(:keep_state_area) }
+        ]
+    produces
+        pure (flags, children)
+    end
+}
+
+fn main() -> int64 {
+    sequence proc[concurrency, device_io]
+        _: atom <- start_reporter();
+        _: boolean <- start_report_path();
+        z: $CS$ <- empty_state();
+        _: supervisor_ref <- spawn_registered_supervisor(ViewerRootSup, z, :viewer_root_sup, stack_policy(0, :keep_last_message), state_policy(:keep_state_area));
+        _: boolean <- cast_dangerous_registered(:dangerous_poster, cmd_core_ready() impl ActorMessage {});
+        _: boolean <- cast_registered(:pump, "start" impl ActorMessage {});
+        code: int64 <- wait_for_exit()
+    produces
+        pure code
+    end
+}
+
+// ---- the failure reporter
+
+fn region_dump_limit() -> int64 { 0 }
+
+fn report_is_from_root_supervisor(report: string) -> boolean {
+    no_supervisor: boolean <- contains(report, "supervisor_acb:  0x0\n") or contains(report, "supervisor_acb:  (nil)\n") or contains(report, "supervisor_acb:  0x00000000\n");
+    no_supervisor and contains(report, "#0  <unknown behavior>")
+}
+
+fn reason_of(report: string) -> string {
+    case report_is_from_root_supervisor(report) of {
+        true -> "root";
+        false -> case contains(report, ":language_error") of {
+            true -> "language_error";
+            false -> case contains(report, ":foreign_fault") of { true -> "foreign_fault"; false -> "other" }
+        }
+    }
+}
+
+fn who_of(report: string) -> string {
+    case contains(report, "_poster\n") of {
+        true -> "poster";
+        false -> case contains(report, "_poller\n") of {
+            true -> "poller";
+            false -> case contains(report, "_router\n") of {
+                true -> "router";
+                false -> case contains(report, "_networks\n") of {
+                    true -> "networks";
+                    false -> case contains(report, "_tabs\n") of {
+                        true -> "tabs";
+                        false -> case contains(report, "_pump\n") of { true -> "pump"; false -> "unknown" }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn reporter(report: string, n: int64) -> (:no_reply, int64) {
+    sequence proc[concurrency, device_io]
+        _: atom <- println_stderr(report);
+        reg: actor_ref <- get_pid_registry();
+        lr: (atom, actor_ref) <- call(reg, { op: :lookup, name: :report_relay, pid: self() } impl ActorMessage {});
+        (found: atom, relay_ref: actor_ref) <- lr;
+        _: boolean <- case found == :found of {
+            true -> cast(relay_ref, cmd_report(reason_of(report), who_of(report)) impl ActorMessage {});
+            false -> false
+        };
+        _: boolean <- case report_is_from_root_supervisor(report) of {
+            true -> cast_exit(70);
+            false -> true
+        }
+    produces
+        pure (:no_reply, n + 1)
+    end
+}
+
+fn relay(msg: string, out: dangerous_actor_ref) -> (:no_reply, dangerous_actor_ref) {
+    sequence proc[concurrency]
+        _: boolean <- cast(out, msg impl ActorMessage {})
+    produces
+        pure (:no_reply, out)
+    end
+}
+
+fn report_poster(msg: string, n: int64) -> (:no_reply, int64) {
+    sequence proc[external_danger]
+        _: string <- post_raw(msg)
+    produces
+        pure (:no_reply, n + 1)
+    end
+}
+
+fn start_reporter() -> atom {
+    sequence proc[concurrency]
+        reporter_ref: actor_ref <- spawn(0, reporter, stack_policy(0, :keep_last_message), state_policy(:keep_state_area));
+        registered: atom <- register_failure_reporter(reporter_ref)
+    produces
+        pure registered
+    end
+}
+
+// After the reporter is registered: the report path's own poster and the relay that holds it.
+fn start_report_path() -> boolean {
+    sequence proc[concurrency]
+        out: dangerous_actor_ref <- spawn_dangerous(0, report_poster, stack_policy(0, :keep_last_message), state_policy(:keep_state_area));
+        _: actor_ref <- spawn_registered(out, relay, :report_relay, stack_policy(0, :keep_last_message), state_policy(:keep_state_area))
+    produces
+        pure true
+    end
+}
