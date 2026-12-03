@@ -161,6 +161,15 @@ def flows(base):
           len(d["tabs"]) == 2 and "not opened" in texts(d, k=1), [(x["address"], texts(d, k=i)[:60]) for i, x in enumerate(d["tabs"])])
     d = v.flow([(1, "outside=" + BRIDGE + "docs_intro")], 5)
     check("a look-only link from another application opens", len(d["tabs"]) == 2 and tags(d, k=1)[:1] == ["heading"], tags(d, k=1)[:2])
+    # ---- messages (requirement 18), with scripted offers: the wire waits for BEES (proposals/bees-served-caller.md)
+    on = [(1, "setting=bees-test|receiving|true"), (1.2, "setting=bees-test|types|tempus_edge")]
+    d = v.flow([(1.5, "offer=bees-test|Hello|first")], 2.5)
+    check("with receiving off a message is not kept", d["messages"] == [] and d["unread"] == 0, d["messages"])
+    d = v.flow(on + [(1.5, "offer=bees-test|Hello|first"), (1.7, "offer=bees-test|Status|second")], 2.5)
+    check("with receiving on, messages are kept newest first and counted unread",
+          [m["topic"] for m in d["messages"]] == ["Status", "Hello"] and d["unread"] == 2, (d["messages"], d["unread"]))
+    d = v.flow(on + [(1.5, "offer=bees-test|Hello|first"), (2, "messages")], 3.5)
+    check("opening the messages window marks them read", d["unread"] == 0 and d["messages"] and d["messages"][0]["read"], d["unread"])
     d = v.flow([(1, "go=tempus://192.0.2.9/home")], 3)
     check("an address on no added network gives the notice", "No network you have added" in tab(d)["notice"], tab(d)["notice"])
 

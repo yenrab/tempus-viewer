@@ -8,6 +8,7 @@
 //   :router             reads the tag of each event and gives the event to the actor that owns it
 //   :networks           the network list (network-file/v1.md; phase 1 milestone 2)
 //   :tabs               every tab: its address, its render, its history
+//   :messages           message settings, the rules for received messages, the messages kept, sending (phase 2)
 // Every message between actors is one ETF term in a string (the host's messages pass through as they came), and every
 // child has the same state type ($CS$), because a supervisor's children share one message type and one state type; each
 // actor uses its own fields. Actors find each other by registered name, which follows a restart.
@@ -24,6 +25,7 @@ use vw_address;
 use vw_send;
 use vw_networks;
 use vw_tabs;
+use vw_messages;
 
 impl ViewerRootSup for Supervisor;
 
@@ -81,7 +83,7 @@ fn poller(msg: string, st: $CS$) -> (:no_reply, $CS$) {
         _: boolean <- case go of { true -> cast_registered(:pump, "alive" impl ActorMessage {}); false -> true };
         _: boolean <- case go or st.n == 0 of { true -> cast(self(), "poll" impl ActorMessage {}); false -> true }
     produces
-        pure (:no_reply, { n: 1, ts: st.ts, nw: st.nw })
+        pure (:no_reply, { n: 1, ts: st.ts, nw: st.nw, ms: st.ms })
     end
 }
 
@@ -95,7 +97,7 @@ fn pump(msg: string, st: $CS$) -> (:no_reply, $CS$) {
                 _: boolean <- cast_registered(:tabs, tick_event() impl ActorMessage {});
                 _: timer_ref <- send_after(300, self(), "tick" impl ActorMessage {})
             produces
-                pure (:no_reply, { n: 1, ts: st.ts, nw: st.nw })
+                pure (:no_reply, { n: 1, ts: st.ts, nw: st.nw, ms: st.ms })
             end
         };
         false -> case st.n == 0 of {
@@ -103,7 +105,7 @@ fn pump(msg: string, st: $CS$) -> (:no_reply, $CS$) {
                 sequence proc[concurrency]
                     _: timer_ref <- send_after(0, self(), "tick" impl ActorMessage {})
                 produces
-                    pure (:no_reply, { n: 1, ts: st.ts, nw: st.nw })
+                    pure (:no_reply, { n: 1, ts: st.ts, nw: st.nw, ms: st.ms })
                 end
             };
             false -> (:no_reply, st)
@@ -118,7 +120,10 @@ fn owner(tag: string) -> string {
         true -> "networks";
         false -> case tag == "tab_opened" or tag == "tab_closed" or tag == "address" or tag == "resync" or tag == "outcome" or tag == "part" or tag == "follow" or tag == "press" or tag == "submit" or tag == "edited" or tag == "retry" or tag == "back" or tag == "forward" or tag == "reload" or tag == "outside_link" or tag == "stop" or tag == "follow_new" or tag == "reopen" of {
             true -> "tabs";
-            false -> case tag == "quit" of { true -> "quit"; false -> "" }
+            false -> case tag == "offer" or tag == "setting" or tag == "block" or tag == "unblock" or tag == "compose" or tag == "sent" or tag == "messages_read" of {
+                true -> "messages";
+                false -> case tag == "quit" of { true -> "quit"; false -> "" }
+            }
         }
     }
 }
@@ -126,18 +131,22 @@ fn owner(tag: string) -> string {
 fn router(msg: string, st: $CS$) -> (:no_reply, $CS$) {
     who: string <- owner(vw_etf@event_tag(msg));
     _: boolean <- case who == "networks" of {
-        true -> tell(:networks, msg);
+        // start goes to the messages actor too: it holds the kept message settings
+        true -> { _: boolean <- case vw_etf@event_tag(msg) == "start" of { true -> tell(:messages, msg); false -> true }; tell(:networks, msg) };
         false -> case who == "tabs" of {
             true -> tell(:tabs, msg);
+            false -> case who == "messages" of {
+            true -> tell(:messages, msg);
             false -> case who == "quit" of { true -> post(cmd_core_stopping()); false -> true }
+            }
         }
     };
-    (:no_reply, { n: st.n + 1, ts: st.ts, nw: st.nw })
+    (:no_reply, { n: st.n + 1, ts: st.ts, nw: st.nw, ms: st.ms })
 }
 
 // ---- the root supervisor
 
-fn empty_state() -> $CS$ { { n: 0, ts: vw_tabs@empty_ts(), nw: vw_networks@empty_nw() } }
+fn empty_state() -> $CS$ { { n: 0, ts: vw_tabs@empty_ts(), nw: vw_networks@empty_nw(), ms: vw_messages@empty_ms() } }
 
 fn init(initial_state: $CS$) -> ($FLAGS$, List[$SPEC$, mem(normal)]) {
     sequence proc[mem(normal)]
@@ -148,6 +157,7 @@ fn init(initial_state: $CS$) -> ($FLAGS$, List[$SPEC$, mem(normal)]) {
             { id: :router, agent_type: :worker, initial_state: z, behavior: router, restart: :permanent, shutdown: 0, flavor: :plain, state_policy: state_policy(:keep_state_area) },
             { id: :networks, agent_type: :worker, initial_state: z, behavior: vw_networks@networks, restart: :permanent, shutdown: 0, flavor: :plain, state_policy: state_policy(:keep_state_area) },
             { id: :tabs, agent_type: :worker, initial_state: z, behavior: vw_tabs@tabs, restart: :permanent, shutdown: 0, flavor: :plain, state_policy: state_policy(:keep_state_area) },
+            { id: :messages, agent_type: :worker, initial_state: z, behavior: vw_messages@messages, restart: :permanent, shutdown: 0, flavor: :plain, state_policy: state_policy(:keep_state_area) },
             { id: :pump, agent_type: :worker, initial_state: z, behavior: pump, restart: :permanent, shutdown: 0, flavor: :plain, state_policy: state_policy(:keep_state_area) },
             { id: :dangerous_poller, agent_type: :worker, initial_state: z, behavior: poller, restart: :permanent, shutdown: 0, flavor: :dangerous, state_policy: state_policy(:keep_state_area) }
         ]
@@ -200,7 +210,7 @@ fn who_of(report: string) -> string {
                     true -> "networks";
                     false -> case contains(report, "_tabs\n") of {
                         true -> "tabs";
-                        false -> case contains(report, "_pump\n") of { true -> "pump"; false -> "unknown" }
+                        false -> case contains(report, "_pump\n") of { true -> "pump"; false -> case contains(report, "_messages\n") of { true -> "messages"; false -> "unknown" } }
                     }
                 }
             }

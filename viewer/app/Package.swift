@@ -21,7 +21,7 @@ let package = Package(
         .target(name: "CViewerHost", path: "Sources/CViewerHost"),
         .executableTarget(
             name: "TempusViewer",
-            dependencies: ["CViewerHost", .product(name: "TempusClient", package: "TempusClient")],
+            dependencies: ["CViewerHost", .product(name: "TempusClient", package: "TempusClient"), .product(name: "TempusNode", package: "TempusClient")],
             path: "Sources/TempusViewer",
             swiftSettings: [.swiftLanguageMode(.v5)],
             linkerSettings: [.unsafeFlags(["-L", coreLib, "-lviewer_core"])]

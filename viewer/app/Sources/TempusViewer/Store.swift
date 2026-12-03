@@ -187,6 +187,11 @@ final class Store: ObservableObject {
     @Published var networks: [NetworkRow] = []
     @Published var notice: String?          // a notice for no tab
     @Published var coreEnded: Int64?        // the core ended without being asked (requirement 2.10)
+    // messages (requirement 18): as the core last said
+    @Published var messages: [MessageRow] = []
+    @Published var unread: Int64 = 0
+    @Published var messageSettings = MessageSettings()
+    @Published var sendResults: [Int64: (String, String)] = [:]
 
     private var nextTab: Int64 = 1
     var coreReady = false
@@ -268,6 +273,7 @@ final class Store: ObservableObject {
 
     func apply(_ tag: String, _ m: [String: V]) {
         if HostNetworks.shared.handle(tag, m) { return }
+        if applyMessages(tag, m) { return }
         switch tag {
         case "core_ready":
             coreReady = true

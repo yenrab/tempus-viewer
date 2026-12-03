@@ -17,8 +17,12 @@
 //                              outside=address (as if another application opened it), snapshot=file.png,
 //                              submit=item|value|value..., stop, reopen, follow_new=item (as ⌘⇧-click), find=text, find_next, details, bigger,
 //                              dump=file.json (every tab as the host holds it, for the flow tests)
+//   VIEWER_SPIKE_NODE=net,listen,port,advertise   TEST (phase 2 spike, OI-23): 2 s after the core is ready, start the
+//                              message node of network `net` (Gossip.swift); receiving stays off
 import AppKit
 import SwiftUI
+
+@MainActor private var testOffer: Int64 = 0
 
 enum DevHooks {
     static let env = ProcessInfo.processInfo.environment
@@ -42,6 +46,14 @@ enum DevHooks {
             let act = parts[1].split(separator: "=", maxSplits: 1).map(String.init)
             DispatchQueue.main.asyncAfter(deadline: .now() + at) { perform(act[0], act.count > 1 ? act[1] : "") }
         }
+        if let spec = env["VIEWER_SPIKE_NODE"] {
+            let p = spec.split(separator: ",").map(String.init)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
+                guard p.count == 4, let port = Int(p[2]) else { NSLog("viewer: VIEWER_SPIKE_NODE: net,listen,port,advertise"); return }
+                MessageNodes.shared.start(network: p[0], cfg: HostNetworks.shared.configs[p[0]] ?? NetConfig(name: "", producerKid: [], producerKey: [], bridges: [], sentinels: [], token: []),
+                                          listen: p[1], port: port, advertise: p[3])
+            }
+        }
         if let addr = env["VIEWER_GOTO"] {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
                 if let tab = Store.shared.tabs.keys.sorted().first { Store.shared.go(tab, addr) }
@@ -52,6 +64,23 @@ enum DevHooks {
     @MainActor static func perform(_ act: String, _ arg: String) {
         let store = Store.shared
         if act == "dump" { dump(to: arg); return }
+        if act == "setting" {
+            // TEST: setting=network|key|value (network empty for the viewer's)
+            let p = arg.split(separator: "|", omittingEmptySubsequences: false).map(String.init)
+            if p.count == 3 { store.setting(p[0], p[1], p[2]) }
+            return
+        }
+        if act == "offer" {
+            // TEST: offer=network|topic|body, a message as the node would offer it, from a fixed test sender; it passes the
+            // core's rules like any other (requirement 18.2), so receiving must be on and edges accepted
+            let p = arg.split(separator: "|", omittingEmptySubsequences: false).map(String.init)
+            guard p.count == 3 else { return }
+            testOffer += 1
+            CoreLink.shared.push("offer", ["offer": .int(testOffer), "network": .text(p[0]), "sender": .bin(Array(repeating: 0xab, count: 64)),
+                                           "typ": .text("tempus_edge"), "addr": .text("127.0.0.1:24500"), "topic": .text(p[1]), "body": .text(p[2])])
+            return
+        }
+        if act == "messages" { NotificationCenter.default.post(name: .openMessages, object: nil); return }
         guard let tab = store.tabs.keys.sorted().first else { return }
         switch act {
         case "submit":
@@ -101,6 +130,9 @@ enum DevHooks {
                          "finding": t.finding, "matches": store.findMatches(id), "find_index": t.findIndex, "regions": regions])
         }
         let out: [String: Any] = ["tabs": tabs, "networks": store.networks.map { ["id": $0.id, "state": $0.state] },
+                                  "node_events": MessageNodes.shared.eventsCopy(),
+                                  "messages": store.messages.map { ["topic": shown($0.topic), "body": shown($0.body), "network": $0.network, "read": $0.read] },
+                                  "unread": store.unread,
                                   "windows": NSApp.windows.filter { $0.isVisible }.count]
         do {
             let data = try JSONSerialization.data(withJSONObject: out, options: [.prettyPrinted, .sortedKeys])

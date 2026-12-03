@@ -23,6 +23,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// Quit: the orderly stop, at most 2 s, then exit whether or not the core returned (HI-12).
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         DispatchQueue.global().async {
+            MessageNodes.shared.stopAll()    // the listener ends with the app (requirement 18.2.1)
             if !CoreLink.shared.stop() { NSLog("viewer: the core did not stop within 2 s; quitting anyway") }
             // Through the run loop, not the main queue: AppKit waits for this reply in a nested run loop, which a main
             // queue block cannot reach while the block that called terminate is still running (a deadlock, found
@@ -81,6 +82,12 @@ struct TempusViewerApp: App {
         }
         .keyboardShortcut("1", modifiers: [.command, .option])
 
+        Window("Messages", id: "messages") {
+            MessagesWindow()
+                .environmentObject(store)
+        }
+        .keyboardShortcut("2", modifiers: [.command, .option])
+
         Settings {
             SettingsView()
                 .environmentObject(store)
@@ -88,8 +95,7 @@ struct TempusViewerApp: App {
     }
 }
 
-/// The menu bar of shell/menus-v1.md (version 1). Messages (New Message, the sidebar, the messages window) come with
-/// section 18; Help has no book yet.
+/// The menu bar of shell/menus-v1.md (version 1). Help has no book yet.
 struct ViewerCommands: Commands {
     @Environment(\.openWindow) private var openWindow
     @FocusedValue(\.tabId) private var tabId
@@ -118,6 +124,11 @@ struct ViewerCommands: Commands {
                 .keyboardShortcut("o")
             Button("Export My Key…") { exportKey() }
                 .disabled(!store.networks.contains { !$0.pub.isEmpty })
+            Button("New Message…") {
+                openWindow(id: "messages")
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { NotificationCenter.default.post(name: .compose, object: nil) }
+            }
+            .disabled(!store.networks.contains { $0.state == "ok" })
         }
         CommandGroup(after: .saveItem) {
             Button("Close Window") { closeWindow() }
@@ -208,6 +219,7 @@ struct ViewerCommands: Commands {
 extension Notification.Name {
     static let focusAddress = Notification.Name("viewer.focusAddress")
     static let focusFind = Notification.Name("viewer.focusFind")
+    static let openMessages = Notification.Name("viewer.openMessages")
     /// the core asked for a tab (`open_tab`; object: true for a window of its own)
     static let openTab = Notification.Name("viewer.openTab")
 }
@@ -288,6 +300,15 @@ struct TabWindow: View {
                 }
             }
             ToolbarItem(placement: .primaryAction) {
+                // the unread messages (requirement 18.5.2): a count on the way to the messages view
+                Button { openWindow(id: "messages") } label: {
+                    Image(systemName: store.unread > 0 ? "envelope.badge" : "envelope")
+                    if store.unread > 0 { Text("\(store.unread)").monospacedDigit() }
+                }
+                .help(store.unread > 0 ? "\(store.unread) unread messages" : "Messages")
+                .accessibilityLabel(store.unread > 0 ? "Messages, \(store.unread) unread" : "Messages")
+            }
+            ToolbarItem(placement: .primaryAction) {
                 Button { store.tabs[tab]?.details.toggle() } label: { Image(systemName: "sidebar.right") }
                     .help("Show or hide details").accessibilityLabel("Details")
             }
@@ -322,6 +343,9 @@ struct TabWindow: View {
             if (n.object as? Int64) == tab { addressFocused = true }
         }
         // one window answers the core's open_tab: the one with the lowest tab id still open
+        .onReceive(NotificationCenter.default.publisher(for: .openMessages)) { _ in
+            if tab == store.tabs.keys.min() { openWindow(id: "messages") }
+        }
         .onReceive(NotificationCenter.default.publisher(for: .openTab)) { n in
             guard tab != 0, tab == store.tabs.keys.min() else { return }
             if (n.object as? Bool) == true { nextOpensWindow = true }
@@ -428,6 +452,7 @@ struct DetailsPanel: View {
 struct SettingsView: View {
     var body: some View {
         Form {
+            MessageSettingsSection()
             Section("Limits (requirement 11)") {
                 LabeledContent("Commands in one reply", value: "2,000")
                 LabeledContent("Nesting depth of a screen", value: "32")
@@ -446,7 +471,7 @@ struct SettingsView: View {
                 .font(.callout).foregroundStyle(.secondary)
         }
         .formStyle(.grouped)
-        .frame(width: 460)
+        .frame(width: 480)
         .padding(.vertical, 8)
     }
 }

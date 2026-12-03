@@ -63,6 +63,12 @@ a published name is a function of the module `viewer` (5.12); the viewer adverti
 (13.1.1, OI-7) and where settings live (13.1.6, OI-7). Builds are signed with a self-signed development identity
 (`tools/make_signing_cert.sh`) so Keychain access lasts across rebuilds; a shipped viewer needs a Developer ID (OI-12).
 
+Revision 2026-12-03 (phase 2 begun): the spike of OI-23 ran: the Swift library's `TempusNode` runs inside the app,
+listens, and joins the test network's gossip as an edge. Two BEES changes were found to be needed before messages can
+be sent or received as section 18 requires (`proposals/bees-served-caller.md`): a serving node must tell the
+application who called (18.2.3 to 18.2.5, 18.5.1, 18.5.5, 18.7.2), and a caller must be able to check the callee
+before sending (18.1.2). The owner ruled that everything else is built meanwhile, with the wire off.
+
 Wording: "must" is a requirement. "Should" is a strong preference that may be dropped with a reason. "The viewer" is
 the new native application, not a web browser.
 
@@ -380,7 +386,7 @@ Every limit in this table must be a configuration value, not a constant in the c
 | Message topic | 1 to 32 bytes (protocol bounds; fixed) |
 | Messages accepted per sender per minute | 10 |
 | Stored messages | 1,000 (oldest dropped) |
-| Listening port | fixed, configurable (no starting value chosen: OI-23) |
+| Listening port | fixed, configurable (no starting value ruled: OI-23; the build uses 24481 as a placeholder) |
 | Requests per second, per network (all tabs) | 10 (requirement 5.9) |
 | Requests in flight, per network (all tabs) | 2 (requirement 5.9) |
 | Back-off after a failed request | 1 s, doubling to 60 s; reset by a success (requirement 5.9) |
@@ -587,14 +593,18 @@ These were not ruled and must be decided before or during the build.
   pass at their clock, and the viewer needs no test clock. The viewer's test pass must be valid from no later than
   2026-12-01. Rebuilt and run 2026-12-02 with Silica release `4fa260e` and BEES `main` cfbade3 (`testnet/run_all.sh`):
   93 of 93 bridge calls, 50 of 50 TEMPUS node checks (the expired and not-yet-valid fixtures among them), `out/` unchanged.
-- OI-21. OPEN: the macOS firewall and the incoming-connection prompt, and the entitlements (App Sandbox network server
+- OI-21. OPEN (spike 2026-12-03: the node listened on loopback; the firewall is off on the build Mac, so the prompt was
+  not seen): the macOS firewall and the incoming-connection prompt, and the entitlements (App Sandbox network server
   entitlement, code signing) that a listening app needs. OM-17 says macOS asks the person to allow incoming connections; none of
   this has been tried. It needs a spike like OI-12 and OI-13, and depends on how the app is signed (OI-12).
 - OI-22. NARROWED 2026-12-01: the edge token is the pass, one `tempus_edge` token and one pass file (requirement 4.4,
   `network-file/v1.md`). Still OPEN: how the viewer gets an edge token in a real network. For now a test tool signs it (requirement 18.3). A real
   network owner has no tool for it (the same gap as for passes, OI-6), and the form in which the person sends the key and
   receives the token, and the token's lifetime, are not decided.
-- OI-23. OPEN: use of the Swift library's `TempusNode` inside the app. Since BEES commit e3ffc7d (2026-11-24) the gossip
+- OI-23. NARROWED 2026-12-03 by the spike of phase 2 (`viewer/app/Sources/TempusViewer/Gossip.swift`): the host owns one
+  `TempusNode` per network; its events arrive on the node's queue and are recorded at once; it joined the test
+  network's gossip through the sentinel and stopped with the app. Still open: the default port (24481 is a
+  placeholder), following the LAN address when the network changes, and sleep and wake. Was: use of the Swift library's `TempusNode` inside the app. Since BEES commit e3ffc7d (2026-11-24) the gossip
   peer is no longer in `TempusClient`: it is the `TempusNode` class, with `start()`, `stop()`, `replaceToken`, its own
   serial dispatch queue and a thread per connection, and it reports through a `NodeEvent` callback that must return
   quickly. Still open: how those calls are reached from Silica's FFI workers, how the events reach the event queue

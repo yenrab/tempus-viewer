@@ -8,7 +8,7 @@ C layer and ETF messages of `../host-interface/v1.md`.
 | `core/` | The Silica core. `*.silica.in` files have `$NAME$` types substituted from `types.def` by `gen.py` (Silica has no type aliases). |
 | `host/` | The C layer (host-interface section 2): the event queue and the command hand-off. |
 | `app/` | The SwiftUI host, a Swift package that depends on BEES's Swift library in place (requirement 2.7). |
-| `test/` | `test_core.py`, `test_networks.py`, `test_render.py`, `test_act.py`: the core driven through the C layer with no window (`core_drive.c`, which reads its events from a file). `test_check.py`: the reply checker against the conformance set and every reference reply, through a TEST ONLY program (`dangerous_check_test.silica.in`). `test_pacer.py`: the host's pace of requests (`pacer/main.swift` compiled with `Pacer.swift`). `test_flows.py`: the built app against the live test network, driven by `VIEWER_STEPS` and checked through `dump`. |
+| `test/` | `test_core.py`, `test_networks.py`, `test_render.py`, `test_act.py`: the core driven through the C layer with no window (`core_drive.c`, which reads its events from a file). `test_check.py`: the reply checker against the conformance set and every reference reply, through a TEST ONLY program (`dangerous_check_test.silica.in`). `test_pacer.py`: the host's pace of requests (`pacer/main.swift` compiled with `Pacer.swift`). `test_flows.py`: the built app against the live test network, driven by `VIEWER_STEPS` and checked through `dump`. `test_messages.py`: the messages actor's rules, settings and sending. |
 
 ## Building and running
 
@@ -22,6 +22,7 @@ C layer and ETF messages of `../host-interface/v1.md`.
     viewer/test/test_render.py
     viewer/test/test_act.py    # about a minute: three cases wait for a 5 s refresh
     viewer/test/test_pacer.py  # needs only swiftc
+    viewer/test/test_messages.py
     viewer/test/test_flows.py  # the whole app against the live test network (starts and stops it); about 3 minutes
 
 Against the live test network (`testnet/network.sh start`), in a state kept apart from the person's (no Keychain):
@@ -54,6 +55,25 @@ environment. Development hooks (`app/Sources/TempusViewer/DevHooks.swift`): `VIE
 | 3 | Requests and replies: `request`/`outcome` through the BEES library, the reply checker (structural ETF walk, OI-28) against the 50 conformance cases, render assembly | done 2026-12-02: pages of the live test network render; `fetch` and images in parts wait for milestone 4 |
 | 4 | Acting: links, buttons, forms, regions, `fetch`, `refresh`, images in parts, history, kept copies, the mark query for outside links, slowing down | done 2026-12-03 |
 | 5 | The shell: the menus of `../shell/menus-v1.md`, find in page, the details panel; the flow tests against the test network | done 2026-12-03 (see below for what is left) |
+
+## Phase 2: messages (requirement 18)
+
+| Milestone | What | State |
+| --- | --- | --- |
+| 6 | Spike (OI-23, OI-21): the Swift library's `TempusNode` inside the app (`app/Sources/TempusViewer/Gossip.swift`) | done 2026-12-03: it listens, serves `tempus_message:deliver/2`, joins the test network's gossip through its sentinel (admitted as an edge, its stores filled), and stops with the app. The firewall prompt is untried: the firewall is off on this Mac |
+| 7 | Sending: the compose form and its checks | built and tested in the core; the wire waits for BEES (below) |
+| 8 | Receiving: the rules of 18.2, the messages kept, the messages view and badge | built and tested in the core with scripted offers; the wire waits for BEES |
+| 9 | Settings, the advertised address, the test network's sender and receiver (OI-25), flow tests | settings and advertised address built; the test network's part waits for the wire |
+
+**Waiting for BEES** (owner, 2026-12-03): two changes, written up in `../proposals/bees-served-caller.md`. A serving
+node does not tell the application who called, so the block list, the per-sender rate, the sender's fingerprint and
+replying cannot work; and neither `dial` nor `TempusNode.call` can check the callee before sending (18.1.2). Until both
+exist, `messagesWired` (`Messages.swift`) is false: the host starts no listener and no gossip, answers every send "not
+delivered", and the window says why. The core's rules are complete and checked by `test/test_messages.py` (28 checks)
+and by scripted offers in `test/test_flows.py` (the `offer=` step).
+
+Placeholders, not ruled (configuration values): the listening port 24481 (section 11 has no starting value) and the
+node-wide bounds the viewer passes when serving (`messageServeLimits`, OI-24).
 
 ## Decisions and findings so far
 
@@ -99,6 +119,9 @@ environment. Development hooks (`app/Sources/TempusViewer/DevHooks.swift`): `VIE
   front; ⌥Return in the address bar opens the address in a new tab; Escape closes the find bar or stops loading. The
   page title leaves the toolbar (it still names the window and its tab), so the address and the network always fit.
   Settings (⌘,) shows the limits of section 11 as starting values; changing them is not offered yet.
+- **Silica details met in phase 2**: statements inside a `sequence` are separated by `;` and may not call the
+  program's own functions with effects of their own the way plain blocks do; build the bytes in the sequence and act
+  outside it.
 - **Left for later in the shell**: ⌘Return on a focused link; Show Details in the network list's menu; Space and ⌘↑/⌘↓
   are the system's scroll view's own keys, not checked one by one; the window snapshot (`VIEWER_SNAPSHOT`) does not
   draw the inspector column, so the details panel is checked with `snapshot_details`, which draws it on its own.

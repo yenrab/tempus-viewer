@@ -27,7 +27,7 @@ for u in Supervisor wire_etf; do cp "$SILICA_ROOT/compiler/stdlib/$u.silica" "$c
 cp "$here/core/host/viewer_host_wrapper.meta" "$core/dangerous_exposure_source/host/"
 clang -O2 -Wall -Wextra -mmacosx-version-min=26.0 -I"$here/host/include" -c "$here/host/viewer_host.c" -o "$core/viewer_host.o"
 ar rcs "$core/dangerous_exposure_source/lib/libviewer_host.a" "$core/viewer_host.o"
-units="dangerous_viewer vw_etf vw_address vw_term vw_files vw_send vw_networks vw_check vw_tabs Supervisor wire_etf"
+units="dangerous_viewer vw_etf vw_address vw_term vw_files vw_send vw_networks vw_check vw_tabs vw_messages Supervisor wire_etf"
 for u in $units; do echo "$u.silica"; done > "$core/silica.config"
 t0=$(date +%s)
 (cd "$core" && "$SILICA_COMPILER" > compile.log 2>&1) || true

@@ -125,7 +125,7 @@ fn to_int(s: string) -> int64 { digits_of(s, 0, length_bytes(s), 0) }
 
 fn empty_ts() -> $TS$ { { list: none_tabs(), nets: none_nets(), rq: 1, kept: none_kept(), outs: none_outs(), ref: 1, now: 0 } }
 
-fn with_ts(st: $CS$, ts: $TS$) -> $CS$ { { n: st.n, ts: ts, nw: st.nw } }
+fn with_ts(st: $CS$, ts: $TS$) -> $CS$ { { n: st.n, ts: ts, nw: st.nw, ms: st.ms } }
 
 fn blank(tab: int64, window: int64) -> $TAB$ {
     { tab: tab, window: window, address: "", net: "", host: "", port: 0, title: "", regions: none_trgs(), refs: vw_check@none_refs(), next: 1, autos: 0, waits: none_waits(),
@@ -228,14 +228,14 @@ fn look_only(good: boolean, body: string) -> boolean {
 
 fn network_of(nets: $NETVS$, key: string) -> $NETV$ {
     case nets of {
-        []: $NETVS$ -> { id: "", name: "", hosts: vw_etf@none_s(), ready: false };
+        []: $NETVS$ -> { id: "", name: "", hosts: vw_etf@none_s(), ready: false, sentinel: false };
         [h: $NETV$, rest: $NETVS$] -> case has_s(h.hosts, key) of { true -> h; false -> network_of(rest, key) }
     }
 }
 
 fn network_by_id(nets: $NETVS$, id: string) -> $NETV$ {
     case nets of {
-        []: $NETVS$ -> { id: "", name: "", hosts: vw_etf@none_s(), ready: false };
+        []: $NETVS$ -> { id: "", name: "", hosts: vw_etf@none_s(), ready: false, sentinel: false };
         [h: $NETV$, rest: $NETVS$] -> case h.id == id of { true -> h; false -> network_by_id(rest, id) }
     }
 }

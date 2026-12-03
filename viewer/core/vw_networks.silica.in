@@ -25,7 +25,7 @@ fn none_pends() -> $PENDS$ {
 
 fn empty_nw() -> $NW$ { { list: none_nets(), pend: none_pends(), ref: 0, now: 0 } }
 
-fn with_nw(st: $CS$, nw: $NW$) -> $CS$ { { n: st.n, ts: st.ts, nw: nw } }
+fn with_nw(st: $CS$, nw: $NW$) -> $CS$ { { n: st.n, ts: st.ts, nw: nw, ms: st.ms } }
 
 fn cons_net(x: $NET$, l: $NETS$) -> $NETS$ {
     sequence proc[mem(normal)]
@@ -189,19 +189,28 @@ fn post_list(l: $NETS$, now: int64) -> boolean {
     produces pure vw_send@post(b) end
 }
 
+fn has_peer(l: $PEERS$) -> boolean { case l of { []: $PEERS$ -> false; [h: $PEER$, t: $PEERS$] -> true } }
+
 fn views(l: $NETS$) -> $NETVS$ {
     sequence proc[mem(normal)]
         out: $NETVS$ <- case l of {
             []: $NETS$ -> empty[$NETV$, mem(normal)]();
-            [h: $NET$, t: $NETS$] -> prepend[$NETV$, mem(normal)]({ id: h.id, name: h.name, hosts: vw_files@peer_keys(h.bridges), ready: h.token != "" and not h.renew }, views(t))
+            [h: $NET$, t: $NETS$] -> prepend[$NETV$, mem(normal)]({ id: h.id, name: h.name, hosts: vw_files@peer_keys(h.bridges), ready: h.token != "" and not h.renew, sentinel: has_peer(h.sentinels) }, views(t))
         }
     produces pure out end
 }
 
-fn tell_tabs(l: $NETS$) -> boolean {
+fn nets_bytes(l: $NETS$) -> string {
     sequence proc[mem(normal), transport]
         b: string <- encode((:etf), (:nets, { list: views(l) }))
-    produces pure vw_send@tell(:tabs, b) end
+    produces pure b end
+}
+
+// the tabs and the messages actor learn the networks (bridges, pass, sentinel)
+fn tell_tabs(l: $NETS$) -> boolean {
+    b: string <- nets_bytes(l);
+    _: boolean <- vw_send@tell(:messages, b);
+    vw_send@tell(:tabs, b)
 }
 
 fn post_store(l: $NETS$) -> boolean {

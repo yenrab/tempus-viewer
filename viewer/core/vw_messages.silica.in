@@ -1,0 +1,487 @@
+// The messages actor (requirement 18, phase 2): the message settings of each network and of the viewer, the rules a
+// received message must pass, the messages kept in memory, sending from the compose form, and when the host must listen
+// and join gossip.
+//
+// A message is data to show (18.7.1): its topic and body are never given to the reply checker or the address parser.
+// Admission is the only authentication (18.7.2): the sender is the peer id the host's node admitted. Wire state
+// (2026-12-03): the host neither receives nor sends yet (proposals/bees-served-caller.md), so in the app the host
+// answers no offer and every send fails; these rules are checked with scripted events (test/test_messages.py).
+module vw_messages;
+use vw_etf;
+use vw_send;
+use vw_address;
+
+export messages/2;
+export empty_ms/0;
+
+// ---- configuration (requirement 11 and 18.6: the starting values)
+
+fn default_port() -> int64 { 24481 }
+fn default_rate() -> int64 { 10 }
+fn default_cap() -> int64 { 1000 }
+fn topic_max() -> int64 { 32 }
+fn body_max() -> int64 { 16384 }
+
+//! setters MS MSET MNET
+
+fn clock() -> int64 {
+    sequence proc[concurrency]
+        t: int64 <- monotonic_time()
+    produces pure t / 1000000 end
+}
+
+fn wall() -> int64 {
+    sequence proc[concurrency]
+        t: int64 <- current_time()
+    produces pure t end
+}
+
+// ---- lists
+
+fn none_msgs() -> $MSGS$ { sequence proc[mem(normal)] e: $MSGS$ <- empty[$MSG$, mem(normal)]() produces pure e end }
+fn none_mnets() -> $MNETS$ { sequence proc[mem(normal)] e: $MNETS$ <- empty[$MNET$, mem(normal)]() produces pure e end }
+fn none_rts() -> $RTS$ { sequence proc[mem(normal)] e: $RTS$ <- empty[$RT$, mem(normal)]() produces pure e end }
+fn none_snds() -> $SNDS$ { sequence proc[mem(normal)] e: $SNDS$ <- empty[$SND$, mem(normal)]() produces pure e end }
+fn none_netvs() -> $NETVS$ { sequence proc[mem(normal)] e: $NETVS$ <- empty[$NETV$, mem(normal)]() produces pure e end }
+
+fn cons_msg(x: $MSG$, l: $MSGS$) -> $MSGS$ { sequence proc[mem(normal)] r: $MSGS$ <- prepend[$MSG$, mem(normal)](x, l) produces pure r end }
+fn cons_mnet(x: $MNET$, l: $MNETS$) -> $MNETS$ { sequence proc[mem(normal)] r: $MNETS$ <- prepend[$MNET$, mem(normal)](x, l) produces pure r end }
+fn cons_rt(x: $RT$, l: $RTS$) -> $RTS$ { sequence proc[mem(normal)] r: $RTS$ <- prepend[$RT$, mem(normal)](x, l) produces pure r end }
+fn cons_snd(x: $SND$, l: $SNDS$) -> $SNDS$ { sequence proc[mem(normal)] r: $SNDS$ <- prepend[$SND$, mem(normal)](x, l) produces pure r end }
+
+fn has_s(l: List[string, mem(normal)], key: string) -> boolean {
+    case l of {
+        []: List[string, mem(normal)] -> false;
+        [h: string, t: List[string, mem(normal)]] -> case h == key of { true -> true; false -> has_s(t, key) }
+    }
+}
+
+fn drop_s(l: List[string, mem(normal)], key: string) -> List[string, mem(normal)] {
+    case l of {
+        []: List[string, mem(normal)] -> l;
+        [h: string, t: List[string, mem(normal)]] -> case h == key of { true -> drop_s(t, key); false -> vw_etf@cons_s(h, drop_s(t, key)) }
+    }
+}
+
+fn len_i(l: List[int64, mem(normal)]) -> int64 {
+    case l of {
+        []: List[int64, mem(normal)] -> 0;
+        [h: int64, t: List[int64, mem(normal)]] -> 1 + len_i(t)
+    }
+}
+
+fn since(l: List[int64, mem(normal)], from_ms: int64) -> List[int64, mem(normal)] {
+    case l of {
+        []: List[int64, mem(normal)] -> l;
+        [h: int64, t: List[int64, mem(normal)]] -> case h >= from_ms of { true -> vw_etf@cons_i(h, since(t, from_ms)); false -> since(t, from_ms) }
+    }
+}
+
+// the words of text between commas, without empty ones
+fn split_commas(s: string, i: int64, start: int64, n: int64) -> List[string, mem(normal)] {
+    case i >= n of {
+        true -> case i > start of { true -> vw_etf@cons_s(vw_etf@cut(s, start, i), vw_etf@none_s()); false -> vw_etf@none_s() };
+        false -> case vw_etf@at(s, i) == 44 of {
+            true -> case i > start of {
+                true -> vw_etf@cons_s(vw_etf@cut(s, start, i), split_commas(s, i + 1, i + 1, n));
+                false -> split_commas(s, i + 1, i + 1, n)
+            };
+            false -> split_commas(s, i + 1, start, n)
+        }
+    }
+}
+
+fn digits_of(s: string, i: int64, n: int64, acc: int64) -> int64 {
+    case i >= n of {
+        true -> acc;
+        false -> {
+            b: int64 <- vw_etf@at(s, i);
+            case b >= 48 and b <= 57 and acc < 100000000 of { true -> digits_of(s, i + 1, n, acc * 10 + b - 48); false -> 0 - 1 }
+        }
+    }
+}
+fn to_int(s: string) -> int64 { case length_bytes(s) == 0 of { true -> 0 - 1; false -> digits_of(s, 0, length_bytes(s), 0) } }
+
+// ---- the state
+
+fn default_conf() -> $MSET$ { { nets: none_mnets(), port: default_port(), advertise: "", rate: default_rate(), cap: default_cap() } }
+
+fn empty_ms() -> $MS$ {
+    { list: none_msgs(), conf: default_conf(), known: none_netvs(), rates: none_rts(), next: 1, req: 1, snds: none_snds(), joined: vw_etf@none_s(), listening: 0 }
+}
+
+fn with_ms(st: $CS$, ms: $MS$) -> $CS$ { { n: st.n, ts: st.ts, nw: st.nw, ms: ms } }
+
+fn no_mnet(id: string) -> $MNET$ { { id: id, receiving: false, types: vw_etf@none_s(), blocked: vw_etf@none_s() } }
+
+fn find_mnet(l: $MNETS$, id: string) -> $MNET$ {
+    case l of {
+        []: $MNETS$ -> no_mnet("");
+        [h: $MNET$, t: $MNETS$] -> case h.id == id of { true -> h; false -> find_mnet(t, id) }
+    }
+}
+
+fn put_mnet(l: $MNETS$, x: $MNET$) -> $MNETS$ {
+    case l of {
+        []: $MNETS$ -> cons_mnet(x, l);
+        [h: $MNET$, t: $MNETS$] -> case h.id == x.id of { true -> cons_mnet(x, t); false -> cons_mnet(h, put_mnet(t, x)) }
+    }
+}
+
+fn find_netv(l: $NETVS$, id: string) -> $NETV$ {
+    case l of {
+        []: $NETVS$ -> { id: "", name: "", hosts: vw_etf@none_s(), ready: false, sentinel: false };
+        [h: $NETV$, t: $NETVS$] -> case h.id == id of { true -> h; false -> find_netv(t, id) }
+    }
+}
+
+// the settings of exactly the networks that exist (a removed network's settings go with it, requirement 4.8)
+fn settings_for(known: $NETVS$, l: $MNETS$) -> $MNETS$ {
+    case known of {
+        []: $NETVS$ -> none_mnets();
+        [h: $NETV$, t: $NETVS$] -> {
+            m: $MNET$ <- find_mnet(l, h.id);
+            cons_mnet(case m.id == "" of { true -> no_mnet(h.id); false -> m }, settings_for(t, l))
+        }
+    }
+}
+
+fn take(l: $MSGS$, n: int64) -> $MSGS$ {
+    case l of {
+        []: $MSGS$ -> l;
+        [h: $MSG$, t: $MSGS$] -> case n <= 0 of { true -> none_msgs(); false -> cons_msg(h, take(t, n - 1)) }
+    }
+}
+
+fn unread(l: $MSGS$) -> int64 {
+    case l of {
+        []: $MSGS$ -> 0;
+        [h: $MSG$, t: $MSGS$] -> case h.read of { true -> unread(t); false -> 1 + unread(t) }
+    }
+}
+
+fn all_read(l: $MSGS$) -> $MSGS$ {
+    case l of {
+        []: $MSGS$ -> l;
+        [h: $MSG$, t: $MSGS$] -> cons_msg({ id: h.id, network: h.network, sender: h.sender, typ: h.typ, addr: h.addr, topic: h.topic, body: h.body, at: h.at, read: true }, all_read(t))
+    }
+}
+
+// ---- commands
+
+fn post_messages(ms: $MS$) -> boolean {
+    sequence proc[mem(normal), transport]
+        b: string <- encode((:etf), (:messages, { list: ms.list, unread: unread(ms.list) }))
+    produces pure vw_send@post(b) end
+}
+
+fn post_settings(conf: $MSET$) -> boolean {
+    sequence proc[mem(normal), transport]
+        b: string <- encode((:etf), (:message_settings, { advertise: conf.advertise, cap: conf.cap, nets: conf.nets, port: conf.port, rate: conf.rate }))
+    produces pure vw_send@post(b) end
+}
+
+fn keep_settings(conf: $MSET$) -> boolean {
+    sequence proc[mem(normal), transport]
+        v: string <- encode((:etf), conf);
+        b: string <- encode((:etf), (:store, { key: "messages", value: v }))
+    produces pure vw_send@post(b) end
+}
+
+fn post_verdict(offer: int64, accept: boolean) -> boolean {
+    sequence proc[mem(normal), transport]
+        b: string <- encode((:etf), (:verdict, { accept: accept, offer: offer }))
+    produces pure vw_send@post(b) end
+}
+
+fn post_result(rf: int64, result: string, text: string) -> boolean {
+    sequence proc[mem(normal), transport]
+        b: string <- encode((:etf), (:send_result, { ref: rf, result: result, text: text }))
+    produces pure vw_send@post(b) end
+}
+
+fn post_send(rq: int64, network: string, to: string, addr: string, topic: string, body: string) -> boolean {
+    sequence proc[mem(normal), transport]
+        b: string <- encode((:etf), (:send_message, { addr: addr, body: body, network: network, req: rq, to: to, topic: topic }))
+    produces pure vw_send@post(b) end
+}
+
+fn post_listen(port: int64, advertise: string) -> boolean {
+    sequence proc[mem(normal), transport]
+        b: string <- encode((:etf), (:listen, { advertise: advertise, port: port }))
+    produces pure vw_send@post(b) end
+}
+
+fn post_gossip(network: string, on: boolean) -> boolean {
+    sequence proc[mem(normal), transport]
+        b: string <- encode((:etf), (:gossip, { network: network, on: on }))
+    produces pure vw_send@post(b) end
+}
+
+// ---- events
+
+fn ms_event(msg: string) -> (:ok, $MS_EV$) | (:rejected, atom) {
+    sequence proc[mem(normal), transport]
+        r: (:ok, $MS_EV$) | (:rejected, atom) <- decode((:etf), msg, { max_bytes: 1048576, max_depth: 64 })
+    produces pure r end
+}
+
+fn stored_conf(v: string) -> (:ok, $MSET$) | (:rejected, atom) {
+    sequence proc[mem(normal), transport]
+        r: (:ok, $MSET$) | (:rejected, atom) <- decode((:etf), v, { max_bytes: 1048576, max_depth: 16 })
+    produces pure r end
+}
+
+fn messages(msg: string, st: $CS$) -> (:no_reply, $CS$) {
+    ms: $MS$ <- st.ms;
+    case ms_event(msg) of {
+        (:ok, (:start, s: { now: int64, stored: List[{ key: string, value: string }, mem(normal)] })) -> (:no_reply, with_ms(st, started(ms, s.stored)));
+        (:ok, (:nets, v: { list: $NETVS$ })) -> (:no_reply, with_ms(st, nets_changed(ms, v.list)));
+        (:ok, (:offer, o: { addr: string, body: string, network: string, offer: int64, sender: string, topic: string, typ: string })) ->
+            (:no_reply, with_ms(st, offered(ms, o.offer, { id: 0, network: o.network, sender: o.sender, typ: o.typ, addr: o.addr, topic: o.topic, body: o.body, at: 0, read: false })));
+        (:ok, (:setting, s: { key: string, network: string, value: string })) -> (:no_reply, with_ms(st, setting(ms, s.network, s.key, s.value)));
+        (:ok, (:block, b: { network: string, peer: string })) -> (:no_reply, with_ms(st, blocking(ms, b.network, b.peer, true)));
+        (:ok, (:unblock, b: { network: string, peer: string })) -> (:no_reply, with_ms(st, blocking(ms, b.network, b.peer, false)));
+        (:ok, (:compose, c: { addr: string, body: string, network: string, ref: int64, to: string, topic: string })) -> (:no_reply, with_ms(st, compose(ms, c.ref, c.network, c.to, c.addr, c.topic, c.body)));
+        (:ok, (:sent, s: { reply: string, req: int64, result: :ok | :failed })) -> (:no_reply, with_ms(st, sent(ms, s.req, s.result == :ok, s.reply)));
+        (:ok, (:messages_read, r: {})) -> { m2: $MS$ <- ms_list(ms, all_read(ms.list)); _: boolean <- post_messages(m2); (:no_reply, with_ms(st, m2)) };
+        (:rejected, why: atom) -> (:no_reply, st)
+    }
+}
+
+fn find_stored(l: List[{ key: string, value: string }, mem(normal)], key: string) -> string {
+    case l of {
+        []: List[{ key: string, value: string }, mem(normal)] -> "";
+        [h: { key: string, value: string }, t: List[{ key: string, value: string }, mem(normal)]] -> case h.key == key of { true -> h.value; false -> find_stored(t, key) }
+    }
+}
+
+// At start: the kept settings (7.6), or the starting values.
+fn started(ms: $MS$, stored: List[{ key: string, value: string }, mem(normal)]) -> $MS$ {
+    v: string <- find_stored(stored, "messages");
+    conf: $MSET$ <- case v == "" of {
+        true -> default_conf();
+        false -> case stored_conf(v) of { (:ok, s: $MSET$) -> s; (:rejected, why: atom) -> default_conf() }
+    };
+    // the networks may not be told yet: their settings are matched to them when they are (nets_changed)
+    m2: $MS$ <- ms_conf(ms, case ms.known of { []: $NETVS$ -> conf; [h: $NETV$, t: $NETVS$] -> mset_nets(conf, settings_for(ms.known, conf.nets)) });
+    _: boolean <- post_settings(m2.conf);
+    _: boolean <- post_messages(m2);
+    wire(m2)
+}
+
+fn nets_changed(ms: $MS$, known: $NETVS$) -> $MS$ {
+    m2: $MS$ <- ms_conf(ms_known(ms, known), mset_nets(ms.conf, settings_for(known, ms.conf.nets)));
+    _: boolean <- post_settings(m2.conf);
+    wire(m2)
+}
+
+// What the host must run (18.2.1, 18.3.4): gossip for each network with a pass, a sentinel and receiving on; the
+// listener while at least one has receiving on.
+fn wire(ms: $MS$) -> $MS$ {
+    want: List[string, mem(normal)] <- wanted(ms.known, ms.conf.nets);
+    j: List[string, mem(normal)] <- join_each(want, ms.joined);
+    _: boolean <- leave_each(ms.joined, want);
+    port: int64 <- case want of { []: List[string, mem(normal)] -> 0; [h: string, t: List[string, mem(normal)]] -> ms.conf.port };
+    _: boolean <- case port != ms.listening of { true -> post_listen(port, ms.conf.advertise); false -> true };
+    ms_listening(ms_joined(ms, want), port)
+}
+
+fn wanted(known: $NETVS$, l: $MNETS$) -> List[string, mem(normal)] {
+    case known of {
+        []: $NETVS$ -> vw_etf@none_s();
+        [h: $NETV$, t: $NETVS$] -> case h.ready and h.sentinel and find_mnet(l, h.id).receiving of {
+            true -> vw_etf@cons_s(h.id, wanted(t, l));
+            false -> wanted(t, l)
+        }
+    }
+}
+
+fn join_each(want: List[string, mem(normal)], joined: List[string, mem(normal)]) -> List[string, mem(normal)] {
+    case want of {
+        []: List[string, mem(normal)] -> want;
+        [h: string, t: List[string, mem(normal)]] -> { _: boolean <- case has_s(joined, h) of { true -> true; false -> post_gossip(h, true) }; join_each(t, joined) }
+    }
+}
+
+fn leave_each(joined: List[string, mem(normal)], want: List[string, mem(normal)]) -> boolean {
+    case joined of {
+        []: List[string, mem(normal)] -> true;
+        [h: string, t: List[string, mem(normal)]] -> { _: boolean <- case has_s(want, h) of { true -> true; false -> post_gossip(h, false) }; leave_each(t, want) }
+    }
+}
+
+// ---- a received message (18.2): refused by closing, with no reply, unless it passes every rule
+
+fn rate_of(l: $RTS$, sender: string) -> List[int64, mem(normal)] {
+    case l of {
+        []: $RTS$ -> vw_etf@none_i();
+        [h: $RT$, t: $RTS$] -> case h.sender == sender of { true -> h.times; false -> rate_of(t, sender) }
+    }
+}
+
+// the senders' times without those older than a minute, and `sender`'s with `now` added when `add`
+fn rates_put(l: $RTS$, sender: string, times: List[int64, mem(normal)]) -> $RTS$ {
+    case l of {
+        []: $RTS$ -> cons_rt({ sender: sender, times: times }, l);
+        [h: $RT$, t: $RTS$] -> case h.sender == sender of { true -> cons_rt({ sender: sender, times: times }, t); false -> cons_rt(h, rates_put(t, sender, times)) }
+    }
+}
+
+fn offered(ms: $MS$, offer: int64, m: $MSG$) -> $MS$ {
+    net: $MNET$ <- find_mnet(ms.conf.nets, m.network);
+    now: int64 <- clock();
+    recent: List[int64, mem(normal)] <- since(rate_of(ms.rates, m.sender), now - 60000);
+    tl: int64 <- length_bytes(m.topic);
+    ok: boolean <- net.id != "" and net.receiving and has_s(net.types, m.typ) and not has_s(net.blocked, m.sender)
+                   and length_bytes(m.sender) == 64 and tl >= 1 and tl <= topic_max() and length_bytes(m.body) <= body_max()
+                   and len_i(recent) < ms.conf.rate;
+    _: boolean <- post_verdict(offer, ok);
+    case ok of {
+        false -> ms;
+        true -> {
+            kept: $MSG$ <- { id: ms.next, network: m.network, sender: m.sender, typ: m.typ, addr: m.addr, topic: m.topic, body: m.body, at: wall(), read: false };
+            m2: $MS$ <- { list: take(cons_msg(kept, ms.list), ms.conf.cap), conf: ms.conf, known: ms.known, rates: rates_put(ms.rates, m.sender, vw_etf@cons_i(now, recent)),
+                          next: ms.next + 1, req: ms.req, snds: ms.snds, joined: ms.joined, listening: ms.listening };
+            _: boolean <- post_messages(m2);
+            m2
+        }
+    }
+}
+
+// ---- settings (18.6)
+
+fn changed_conf(ms: $MS$, conf: $MSET$) -> $MS$ {
+    m2: $MS$ <- ms_conf(ms, conf);
+    _: boolean <- post_settings(conf);
+    _: boolean <- keep_settings(conf);
+    // the listener follows a new port or advertised address at once
+    m3: $MS$ <- case conf.port != ms.conf.port or conf.advertise != ms.conf.advertise of { true -> ms_listening(m2, 0 - 1); false -> m2 };
+    wire(m3)
+}
+
+fn setting(ms: $MS$, network: string, key: string, value: string) -> $MS$ {
+    conf: $MSET$ <- ms.conf;
+    case network == "" of {
+        true -> {
+            n: int64 <- to_int(value);
+            case key == "port" of {
+                true -> case n >= 1 and n <= 65535 of { true -> changed_conf(ms, mset_port(conf, n)); false -> refused_setting(ms, "The listening port must be a number from 1 to 65535.") };
+                false -> case key == "rate" of {
+                    true -> case n >= 1 and n <= 1000 of { true -> changed_conf(ms, mset_rate(conf, n)); false -> refused_setting(ms, "The rate must be 1 to 1000 messages a minute.") };
+                    false -> case key == "cap" of {
+                        true -> case n >= 1 and n <= 100000 of {
+                            true -> { m2: $MS$ <- changed_conf(ms_list(ms, take(ms.list, n)), mset_cap(conf, n)); _: boolean <- post_messages(m2); m2 };
+                            false -> refused_setting(ms, "The stored cap must be 1 to 100000 messages.")
+                        };
+                        false -> case key == "advertise" of {
+                            true -> case value == "" or advertisable(value) of {
+                                true -> changed_conf(ms, mset_advertise(conf, value));
+                                false -> refused_setting(ms, "The advertised address must be host:port.")
+                            };
+                            false -> ms
+                        }
+                    }
+                }
+            }
+        };
+        false -> {
+            m: $MNET$ <- find_mnet(conf.nets, network);
+            case m.id == "" of {
+                true -> ms;
+                false -> case key == "receiving" of {
+                    true -> changed_conf(ms, mset_nets(conf, put_mnet(conf.nets, mnet_receiving(m, value == "true"))));
+                    false -> case key == "types" of {
+                        true -> changed_conf(ms, mset_nets(conf, put_mnet(conf.nets, mnet_types(m, types_of(split_commas(value, 0, 0, length_bytes(value)))))));
+                        false -> ms
+                    }
+                }
+            }
+        }
+    }
+}
+
+// only the three peer types (18.2.3)
+fn types_of(l: List[string, mem(normal)]) -> List[string, mem(normal)] {
+    case l of {
+        []: List[string, mem(normal)] -> l;
+        [h: string, t: List[string, mem(normal)]] -> case h == "tempus_edge" or h == "tempus_bridge" or h == "tempus_sentinel" of {
+            true -> vw_etf@cons_s(h, types_of(t));
+            false -> types_of(t)
+        }
+    }
+}
+
+fn advertisable(value: string) -> boolean {
+    (h: string, p: int64) <- vw_address@host_port(value, 0);
+    h != "" and p > 0
+}
+
+fn refused_setting(ms: $MS$, why: string) -> $MS$ {
+    _: boolean <- vw_send@post(vw_etf@msg("notice", vw_etf@w_map(2, concat(vw_etf@w_pair("tab", vw_etf@w_int(0)), vw_etf@w_pair("text", vw_etf@w_bin(why))))));
+    _: boolean <- post_settings(ms.conf);
+    ms
+}
+
+// 18.2.4: a blocked sender's messages are refused; blocking does not remove what was already received
+fn blocking(ms: $MS$, network: string, peer: string, on: boolean) -> $MS$ {
+    m: $MNET$ <- find_mnet(ms.conf.nets, network);
+    case m.id == "" or length_bytes(peer) != 64 of {
+        true -> ms;
+        false -> changed_conf(ms, mset_nets(ms.conf, put_mnet(ms.conf.nets, mnet_blocked(m, case on of { true -> vw_etf@cons_s(peer, drop_s(m.blocked, peer)); false -> drop_s(m.blocked, peer) }))))
+    }
+}
+
+// ---- sending (18.1): only when the person acts; one message per connection
+
+fn compose(ms: $MS$, rf: int64, network: string, to: string, addr: string, topic: string, body: string) -> $MS$ {
+    net: $NETV$ <- find_netv(ms.known, network);
+    (h: string, p: int64) <- vw_address@host_port(addr, 0);
+    tl: int64 <- length_bytes(topic);
+    why: string <- case net.id == "" or not net.ready of {
+        true -> "The network has no valid pass.";
+        false -> case length_bytes(to) != 64 of {
+            true -> "The recipient's key is not a key: it must be 64 bytes (128 hexadecimal digits).";
+            false -> case h == "" or p == 0 of {
+                true -> "The recipient's address must be host:port.";
+                false -> case tl < 1 or tl > topic_max() of {
+                    true -> "The topic must be 1 to 32 bytes.";
+                    false -> case length_bytes(body) > body_max() of { true -> "The body must be at most 16,384 bytes."; false -> "" }
+                }
+            }
+        }
+    };
+    case why != "" of {
+        true -> { _: boolean <- post_result(rf, "invalid", why); ms };
+        false -> {
+            _: boolean <- post_send(ms.req, network, to, concat(concat(h, ":"), vw_etf@num(p)), topic, body);
+            ms_req(ms_snds(ms, cons_snd({ req: ms.req, ref: rf }, ms.snds)), ms.req + 1)
+        }
+    }
+}
+
+fn find_snd(l: $SNDS$, rq: int64) -> $SND$ {
+    case l of {
+        []: $SNDS$ -> { req: 0, ref: 0 };
+        [h: $SND$, t: $SNDS$] -> case h.req == rq of { true -> h; false -> find_snd(t, rq) }
+    }
+}
+
+fn drop_snd(l: $SNDS$, rq: int64) -> $SNDS$ {
+    case l of {
+        []: $SNDS$ -> l;
+        [h: $SND$, t: $SNDS$] -> case h.req == rq of { true -> t; false -> cons_snd(h, drop_snd(t, rq)) }
+    }
+}
+
+// 18.1.3: the reply, or "not delivered", which is all the viewer can say
+fn sent(ms: $MS$, rq: int64, good: boolean, reply: string) -> $MS$ {
+    s: $SND$ <- find_snd(ms.snds, rq);
+    case s.req == 0 of {
+        true -> ms;
+        false -> {
+            _: boolean <- post_result(s.ref, case good of { true -> "ok"; false -> "failed" }, case good of { true -> reply; false -> "Not delivered." });
+            ms_snds(ms, drop_snd(ms.snds, rq))
+        }
+    }
+}

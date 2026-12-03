@@ -235,7 +235,11 @@ struct NetworksWindow: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 List(store.networks, selection: $selection) { row in
-                    NetworkRowView(row: row)
+                    VStack(alignment: .leading, spacing: 8) {
+                        NetworkRowView(row: row)
+                        // this network's message settings, beside it (requirement 13.1.6)
+                        NetworkMessageSettings(network: row.id)
+                    }
                         .tag(row.id)
                         .contextMenu {
                             Button("Rename…") { newName = row.name; renaming = row }

@@ -6,7 +6,7 @@ ADDR = { ok: boolean, why: string, host: string, port: int64, name: string, args
 
 
 # one added network as the tabs see it: its id, the person's name for it, its bridges as "host:port"
-NETV = { id: string, name: string, hosts: List[string, mem(normal)], ready: boolean }
+NETV = { id: string, name: string, hosts: List[string, mem(normal)], ready: boolean, sentinel: boolean }
 NETVS = List[$NETV$, mem(normal)]
 
 
@@ -79,7 +79,28 @@ TX = { ts: $TS$, x: $TAB$ }
 # (by a tied reply or a fetch) and cleared or removed, and the keep time
 AP = { regions: $TRGS$, touched: List[string, mem(normal)], title: string, emptied: List[string, mem(normal)], cleared: List[string, mem(normal)], keep: int64, language: string }
 
-CS = { n: int64, ts: $TS$, nw: $NW$ }
+# ---- messages (requirement 18): the messages actor's part of the state
+# one received message, kept in memory only (18.5.4): sender is the sender's peer id, at the wall clock in ms
+MSG = { id: int64, network: string, sender: string, typ: string, addr: string, topic: string, body: string, at: int64, read: boolean }
+MSGS = List[$MSG$, mem(normal)]
+# a network's message settings (18.6): receiving (off by default), the accepted sender types (none by default), the blocked
+# senders' peer ids
+MNET = { id: string, receiving: boolean, types: List[string, mem(normal)], blocked: List[string, mem(normal)] }
+MNETS = List[$MNET$, mem(normal)]
+# what is kept across runs under the key "messages" (7.6): every network's settings and the viewer's
+MSET = { nets: $MNETS$, port: int64, advertise: string, rate: int64, cap: int64 }
+# a sender's messages in the last minute (monotonic ms), for the per-sender rate (18.2.5)
+RT = { sender: string, times: List[int64, mem(normal)] }
+RTS = List[$RT$, mem(normal)]
+# a message being sent: the core's request number and the compose form's ref
+SND = { req: int64, ref: int64 }
+SNDS = List[$SND$, mem(normal)]
+# the messages actor: messages newest first, settings, the networks as the networks actor tells them, rates, the next
+# message id and request number, sends in flight, the networks whose gossip is joined and the port listened on
+MS = { list: $MSGS$, conf: $MSET$, known: $NETVS$, rates: $RTS$, next: int64, req: int64, snds: $SNDS$, joined: List[string, mem(normal)], listening: int64 }
+MS_EV = (:start, { now: int64, stored: List[{ key: string, value: string }, mem(normal)] }) | (:nets, { list: $NETVS$ }) | (:offer, { addr: string, body: string, network: string, offer: int64, sender: string, topic: string, typ: string }) | (:setting, { key: string, network: string, value: string }) | (:block, { network: string, peer: string }) | (:unblock, { network: string, peer: string }) | (:compose, { addr: string, body: string, network: string, ref: int64, to: string, topic: string }) | (:sent, { reply: string, req: int64, result: :ok | :failed }) | (:messages_read, {})
+
+CS = { n: int64, ts: $TS$, nw: $NW$, ms: $MS$ }
 SPEC = { id: atom, agent_type: :worker | :supervisor, initial_state: $CS$, behavior: fn(msg: string, state: $CS$) -> (:no_reply, $CS$), restart: :permanent | :temporary | :transient, shutdown: int64, flavor: :plain | :dangerous, state_policy: state_policy }
 
 # the events each actor decodes (host-interface/v1.md section 5); `nets` is the networks actor telling the tabs
