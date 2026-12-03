@@ -80,13 +80,23 @@ struct TempusViewerApp: App {
                 .environmentObject(store)
         }
         .keyboardShortcut("1", modifiers: [.command, .option])
+
+        Settings {
+            SettingsView()
+                .environmentObject(store)
+        }
     }
 }
 
+/// The menu bar of shell/menus-v1.md (version 1). Messages (New Message, the sidebar, the messages window) come with
+/// section 18; Help has no book yet.
 struct ViewerCommands: Commands {
     @Environment(\.openWindow) private var openWindow
     @FocusedValue(\.tabId) private var tabId
     @ObservedObject private var store = Store.shared
+
+    private var tab: TabState? { tabId.flatMap { store.tabs[$0] } }
+    private func on(_ f: (Int64) -> Void) { if let t = tabId { f(t) } }
 
     var body: some Commands {
         CommandGroup(replacing: .newItem) {
@@ -100,29 +110,104 @@ struct ViewerCommands: Commands {
             Divider()
             Button("Open Address…") { NotificationCenter.default.post(name: .focusAddress, object: tabId) }
                 .keyboardShortcut("l")
+            Button("Reopen Closed Tab") { store.reopen() }
+                .keyboardShortcut("t", modifiers: [.command, .shift])
+                .disabled(!store.canReopen)
+            Divider()
             Button("Import Network or Pass…") { HostNetworks.shared.chooseFile() }
                 .keyboardShortcut("o")
+            Button("Export My Key…") { exportKey() }
+                .disabled(!store.networks.contains { !$0.pub.isEmpty })
         }
-        // shell/menus-v1.md: Reload ⌘R (View), Back ⌘[ and Forward ⌘] (History)
+        CommandGroup(after: .saveItem) {
+            Button("Close Window") { closeWindow() }
+                .keyboardShortcut("w", modifiers: [.command, .shift])
+        }
+        CommandGroup(after: .textEditing) {
+            Menu("Find") {
+                Button("Find…") { on { store.tabs[$0]?.finding = true; NotificationCenter.default.post(name: .focusFind, object: $0) } }
+                    .keyboardShortcut("f")
+                Button("Find Next") { on { store.findStep($0, 1) } }
+                    .keyboardShortcut("g")
+                Button("Find Previous") { on { store.findStep($0, -1) } }
+                    .keyboardShortcut("g", modifiers: [.command, .shift])
+                Button("Use Selection for Find") { useSelection() }
+                    .keyboardShortcut("e")
+            }
+        }
         CommandGroup(before: .toolbar) {
-            Button("Reload Page") { if let t = tabId { store.act("reload", t) } }
+            // Reload never repeats an action (MS-7)
+            Button("Reload Page") { on { store.act("reload", $0) } }
                 .keyboardShortcut("r")
-                .disabled(tabId.map { store.tabs[$0]?.rendered != true } ?? true)
+                .disabled(tab?.rendered != true || tab?.action == true)
+            Button("Stop") { on { store.act("stop", $0) } }
+                .keyboardShortcut(".")
+                .disabled(tab?.rendered != true)
+            Divider()
+            Button(tab?.details == true ? "Hide Details" : "Show Details") { on { store.tabs[$0]?.details.toggle() } }
+                .keyboardShortcut("i", modifiers: [.command, .option])
+                .disabled(tab == nil)
+            Divider()
+            Button("Actual Size") { on { store.tabs[$0]?.zoom = 0 } }
+                .keyboardShortcut("0")
+            Button("Make Text Bigger") { on { store.tabs[$0]?.zoom = min(5, (store.tabs[$0]?.zoom ?? 0) + 1) } }
+                .keyboardShortcut("+")
+            Button("Make Text Smaller") { on { store.tabs[$0]?.zoom = max(-3, (store.tabs[$0]?.zoom ?? 0) - 1) } }
+                .keyboardShortcut("-")
             Divider()
         }
         CommandMenu("History") {
-            Button("Back") { if let t = tabId { store.act("back", t) } }
+            Button("Back") { on { store.act("back", $0) } }
                 .keyboardShortcut("[")
-                .disabled(tabId.map { store.tabs[$0]?.back != true } ?? true)
-            Button("Forward") { if let t = tabId { store.act("forward", t) } }
+                .disabled(tab?.back != true)
+            Button("Forward") { on { store.act("forward", $0) } }
                 .keyboardShortcut("]")
-                .disabled(tabId.map { store.tabs[$0]?.forward != true } ?? true)
+                .disabled(tab?.forward != true)
         }
+        CommandGroup(before: .windowArrangement) {
+            ForEach(1..<9) { n in
+                Button("Select Tab \(n)") { selectTab(n - 1) }
+                    .keyboardShortcut(KeyEquivalent(Character("\(n)")))
+            }
+            Button("Select Last Tab") { selectTab(-1) }
+                .keyboardShortcut("9")
+            Divider()
+        }
+    }
+
+    /// Export My Key… (shell/menus-v1.md): with one network that has a key, its file; with more, the network list.
+    private func exportKey() {
+        let with = store.networks.filter { !$0.pub.isEmpty }
+        if with.count == 1 { CoreLink.shared.push("export_key", ["network": .text(with[0].id)]) }
+        else { openWindow(id: "networks") }
+    }
+
+    private func selectTab(_ i: Int) {
+        guard let w = NSApp.keyWindow else { return }
+        let all = w.tabbedWindows ?? [w]
+        let k = i < 0 ? all.count - 1 : i
+        if k < all.count { all[k].makeKeyAndOrderFront(nil) }
+    }
+
+    private func closeWindow() {
+        guard let w = NSApp.keyWindow else { return }
+        for t in w.tabbedWindows ?? [w] { t.close() }
+    }
+
+    private func useSelection() {
+        guard let t = tabId, let text = (NSApp.keyWindow?.firstResponder as? NSTextView)?.selectedRanges.first.flatMap({ r -> String? in
+            guard let tv = NSApp.keyWindow?.firstResponder as? NSTextView else { return nil }
+            return (tv.string as NSString).substring(with: r.rangeValue)
+        }), !text.isEmpty else { return }
+        store.tabs[t]?.finding = true
+        store.tabs[t]?.find = text
+        store.tabs[t]?.findIndex = 0
     }
 }
 
 extension Notification.Name {
     static let focusAddress = Notification.Name("viewer.focusAddress")
+    static let focusFind = Notification.Name("viewer.focusFind")
     /// the core asked for a tab (`open_tab`; object: true for a window of its own)
     static let openTab = Notification.Name("viewer.openTab")
 }
@@ -146,7 +231,7 @@ struct WindowAccessor: NSViewRepresentable {
     func updateNSView(_ nsView: NSView, context: Context) {}
 }
 
-/// One tab: its address bar and its render.
+/// One tab: its address bar, the network beside it (requirement 13.1), its render, the find bar and the details panel.
 struct TabWindow: View {
     @EnvironmentObject var store: Store
     @Environment(\.openWindow) private var openWindow
@@ -159,9 +244,17 @@ struct TabWindow: View {
     var body: some View {
         VStack(spacing: 0) {
             if let notice = state.notice { NoticeBar(text: notice) { store.tabs[tab]?.notice = nil } }
+            if state.finding { FindBar(tab: tab) }
             RenderView(tab: tab)
+                .onExitCommand {
+                    // Escape: closes the find bar, otherwise stops loading (shell/menus-v1.md section 2)
+                    if state.finding { store.tabs[tab]?.finding = false } else if state.rendered { store.act("stop", tab) }
+                }
         }
         .frame(minWidth: 480, minHeight: 320)
+        .inspector(isPresented: Binding(get: { state.details }, set: { store.tabs[tab]?.details = $0 })) {
+            DetailsPanel(t: state, net: store.networks.first { $0.id == state.network }).inspectorColumnWidth(min: 220, ideal: 280, max: 400)
+        }
         .toolbar {
             ToolbarItemGroup(placement: .navigation) {
                 Button { store.act("back", tab) } label: { Image(systemName: "chevron.left") }
@@ -169,27 +262,39 @@ struct TabWindow: View {
                 Button { store.act("forward", tab) } label: { Image(systemName: "chevron.right") }
                     .disabled(!state.forward).help("Forward").accessibilityLabel("Forward")
                 Button { store.act("reload", tab) } label: { Image(systemName: "arrow.clockwise") }
-                    .disabled(!state.rendered).help("Reload").accessibilityLabel("Reload")
+                    .disabled(!state.rendered || state.action).help("Reload").accessibilityLabel("Reload")
             }
             ToolbarItem(placement: .principal) {
-                TextField("tempus:// address", text: $typed)
-                    .textFieldStyle(.roundedBorder)
-                    .focused($addressFocused)
-                    .frame(minWidth: 240, idealWidth: 400, maxWidth: 520)
-                    .onSubmit { store.go(tab, typed) }
-                    .onExitCommand { typed = state.address; addressFocused = false }
-                    .accessibilityLabel("Address")
+                HStack(spacing: 10) {
+                    TextField("tempus:// address", text: $typed)
+                        .textFieldStyle(.roundedBorder)
+                        .focused($addressFocused)
+                        .frame(minWidth: 160, idealWidth: 380, maxWidth: 480)
+                        .onSubmit {
+                            // ⌥Return opens the address in a new tab (shell/menus-v1.md section 3)
+                            if NSEvent.modifierFlags.contains(.option) { CoreLink.shared.push("outside_link", ["text": .text(typed)]); typed = state.address }
+                            else { store.go(tab, typed) }
+                        }
+                        .onExitCommand { typed = state.address; addressFocused = false }
+                        .accessibilityLabel("Address")
+                    // requirement 13.1: the network's name and the host, always beside the address
+                    Text(state.networkName.isEmpty ? "No network" : "\(state.networkName) · \(state.host)")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .fixedSize()
+                        .help("The network and the bridge this tab shows")
+                        .accessibilityLabel(state.networkName.isEmpty ? "No network" : "Network \(state.networkName), host \(state.host)")
+                }
             }
-            ToolbarItem(placement: .automatic) {
-                Text(state.networkName.isEmpty ? " " : "\(state.networkName) · \(state.host)")
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .frame(minWidth: 120, alignment: .trailing)
-                    .help("The network and the bridge this tab shows")
+            ToolbarItem(placement: .primaryAction) {
+                Button { store.tabs[tab]?.details.toggle() } label: { Image(systemName: "sidebar.right") }
+                    .help("Show or hide details").accessibilityLabel("Details")
             }
         }
         .navigationTitle(state.title.isEmpty ? (state.address.isEmpty ? "New Tab" : state.address) : state.title)
+        // the title names the window and its tab; the toolbar's room goes to the address and the network (13.1)
+        .toolbar(removing: .title)
         .focusedSceneValue(\.tabId, tab)
         .background(WindowAccessor { w in
             if nextOpensWindow {
@@ -198,6 +303,11 @@ struct TabWindow: View {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { w.tabbingMode = .preferred }
             } else {
                 w.tabbingMode = .preferred
+            }
+            // a link opened in a background tab: the window it came from goes back to the front
+            if let back = store.refocus, back !== w {
+                store.refocus = nil
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { back.makeKeyAndOrderFront(nil) }
             }
         })
         .onAppear {
@@ -223,6 +333,121 @@ struct TabWindow: View {
         } message: {
             Text("The viewer's core has stopped and cannot go on. Restart opens the viewer again; Stop closes it.")
         }
+    }
+}
+
+/// Find in page (requirement 13.1.4): the text of the current screen; matches are marked and the current one shown.
+struct FindBar: View {
+    @EnvironmentObject var store: Store
+    let tab: Int64
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        let count = store.findMatches(tab).count
+        let state = store.tabs[tab] ?? TabState()
+        HStack(spacing: 8) {
+            Image(systemName: "magnifyingglass").foregroundStyle(.secondary).accessibilityHidden(true)
+            TextField("Find in page", text: Binding(get: { state.find }, set: { store.tabs[tab]?.find = $0; store.tabs[tab]?.findIndex = 0 }))
+                .textFieldStyle(.roundedBorder)
+                .focused($focused)
+                .frame(maxWidth: 320)
+                .onSubmit { store.findStep(tab, NSEvent.modifierFlags.contains(.shift) ? -1 : 1) }
+                .onExitCommand { store.tabs[tab]?.finding = false }
+                .accessibilityLabel("Find in page")
+            Text(state.find.isEmpty ? "" : count == 0 ? "Not found" : "\(state.findIndex % count + 1) of \(count)")
+                .font(.callout).foregroundStyle(.secondary).monospacedDigit()
+            Button { store.findStep(tab, -1) } label: { Image(systemName: "chevron.up") }
+                .disabled(count == 0).accessibilityLabel("Previous match")
+            Button { store.findStep(tab, 1) } label: { Image(systemName: "chevron.down") }
+                .disabled(count == 0).accessibilityLabel("Next match")
+            Spacer()
+            Button("Done") { store.tabs[tab]?.finding = false }
+        }
+        .padding(.horizontal, 12).padding(.vertical, 6)
+        .background(.bar)
+        .onAppear { focused = true }
+        .onReceive(NotificationCenter.default.publisher(for: .focusFind)) { n in if (n.object as? Int64) == tab { focused = true } }
+    }
+}
+
+/// The details panel (requirements 13.1, 13.2): the network and its producer key's fingerprint, the host, the pass, the
+/// page's language, and whether the page is a kept copy or came from an action.
+struct DetailsPanel: View {
+    let t: TabState
+    let net: NetworkRow?
+
+    var body: some View {
+        ScrollView { content }.textSelection(.enabled)
+    }
+
+    var content: some View {
+        VStack(alignment: .leading, spacing: 14) {
+                Text("Network").font(.headline)
+                row("Name", t.networkName.isEmpty ? "None" : t.networkName)
+                if let net, !net.label.isEmpty { row("Label", net.label) }
+                row("Host", t.host.isEmpty ? "—" : t.host)
+                if let net {
+                    row("Producer key", fingerprint(net.producerKey), mono: true)
+                    row("Your key", net.pub.isEmpty ? "not made" : fingerprint(net.pub), mono: true)
+                    row("Pass", passText(net))
+                }
+                if t.rendered {
+                    Divider()
+                    Text("Page").font(.headline)
+                    row("Address", t.address)
+                    row("Language", t.language.isEmpty ? "Not stated: the system language is assumed" : t.language)
+                    if t.old { Text("An old copy, shown because the network could not be reached.").font(.callout) }
+                    if t.action { Text("The result of an action: it is not asked for again.").font(.callout) }
+                }
+            }
+            .padding(14)
+            .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    @ViewBuilder func row(_ label: String, _ value: String, mono: Bool = false) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(label).font(.caption).foregroundStyle(.secondary)
+            Text(value).font(mono ? .system(.callout, design: .monospaced) : .callout).fixedSize(horizontal: false, vertical: true)
+        }
+        .accessibilityElement(children: .combine)
+    }
+
+    func passText(_ n: NetworkRow) -> String {
+        switch n.state {
+        case "ok": return "Valid until " + Date(timeIntervalSince1970: TimeInterval(n.exp)).formatted(date: .abbreviated, time: .omitted)
+        case "expired": return "Expired"
+        case "needs_new_pass": return "Needs a new pass"
+        default: return "Needs a pass"
+        }
+    }
+}
+
+/// Settings (⌘,; requirement 13.1.6): the viewer-wide limits of section 11. Version 1 shows their starting values;
+/// changing them is not offered yet. Settings of one network are in the network list window (section 18.6 holds
+/// them, with messages).
+struct SettingsView: View {
+    var body: some View {
+        Form {
+            Section("Limits (requirement 11)") {
+                LabeledContent("Commands in one reply", value: "2,000")
+                LabeledContent("Nesting depth of a screen", value: "32")
+                LabeledContent("Length of one text value", value: "64 KB")
+                LabeledContent("Total image size", value: "5 MB")
+                LabeledContent("Shortest timed refresh", value: "5 seconds")
+                LabeledContent("Automatic requests for one render", value: "20")
+                LabeledContent("Parts loading at once per tab", value: "4")
+                LabeledContent("Longest time a reply is kept", value: "86,400 seconds")
+                LabeledContent("Requests per second, per network", value: "10")
+                LabeledContent("Requests in flight, per network", value: "2")
+                LabeledContent("Back-off after a failure", value: "1 to 60 seconds")
+                LabeledContent("Default port", value: "481")
+            }
+            Text("These are the starting values. Changing them is not offered in this version.")
+                .font(.callout).foregroundStyle(.secondary)
+        }
+        .formStyle(.grouped)
+        .frame(width: 460)
+        .padding(.vertical, 8)
     }
 }
 

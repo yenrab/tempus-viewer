@@ -14,8 +14,11 @@
 //   VIEWER_TEST_KEYS=dir       TEST: seeds are kept as files in dir instead of the Keychain (Requests.swift, Seeds)
 //   VIEWER_STEPS=steps         acts in the first tab, each "seconds:act" after the core is ready, separated by ";":
 //                              go=address, follow=item, press=item, retry=region, back, forward, reload,
-//                              outside=address (as if another application opened it), snapshot=file.png
+//                              outside=address (as if another application opened it), snapshot=file.png,
+//                              submit=item|value|value..., stop, reopen, follow_new=item (as ⌘⇧-click), find=text, find_next, details, bigger,
+//                              dump=file.json (every tab as the host holds it, for the flow tests)
 import AppKit
+import SwiftUI
 
 enum DevHooks {
     static let env = ProcessInfo.processInfo.environment
@@ -47,8 +50,27 @@ enum DevHooks {
     }
 
     @MainActor static func perform(_ act: String, _ arg: String) {
-        guard let tab = Store.shared.tabs.keys.sorted().first else { return }
+        let store = Store.shared
+        if act == "dump" { dump(to: arg); return }
+        guard let tab = store.tabs.keys.sorted().first else { return }
         switch act {
+        case "submit":
+            // submit=item|value|value...
+            let p = arg.split(separator: "|", omittingEmptySubsequences: false).map(String.init)
+            CoreLink.shared.push("submit", ["tab": .int(tab), "item": .int(Int64(p[0]) ?? 0), "values": .list(p.dropFirst().map { V.text($0) })])
+        case "stop": store.act("stop", tab)
+        case "reopen": store.reopen()
+        case "follow_new": store.followNew(tab, Int64(arg) ?? 0, window: false, front: true)
+        case "find": store.tabs[tab]?.finding = true; store.tabs[tab]?.find = arg; store.tabs[tab]?.findIndex = 0
+        case "find_next": store.findStep(tab, 1)
+        case "details": store.tabs[tab]?.details.toggle()
+        case "snapshot_details":
+            // the details panel drawn on its own (the window snapshot does not draw the inspector column)
+            let r = ImageRenderer(content: DetailsPanel(t: store.tabs[tab] ?? TabState(), net: store.networks.first { $0.id == store.tabs[tab]?.network }).content.frame(width: 300, alignment: .top).background(.white))
+            r.scale = 2
+            if let img = r.nsImage, let tiff = img.tiffRepresentation, let rep = NSBitmapImageRep(data: tiff),
+               let png = rep.representation(using: .png, properties: [:]) { try? png.write(to: URL(fileURLWithPath: arg)) }
+        case "bigger": store.tabs[tab]?.zoom += 1
         case "go": Store.shared.go(tab, arg)
         case "follow", "press": CoreLink.shared.push(act, ["tab": .int(tab), "item": .int(Int64(arg) ?? 0)])
         case "retry": CoreLink.shared.push("retry", ["tab": .int(tab), "region": .text(arg)])
@@ -57,6 +79,33 @@ enum DevHooks {
         case "snapshot": snapshot(to: arg)
         default: NSLog("viewer: VIEWER_STEPS: no act \(act)")
         }
+    }
+
+    /// TEST: every tab as the host holds it, as JSON: address, network, host, title, language, flags, history, and each
+    /// region's items as [tag, text]; plus the find matches and the network list.
+    @MainActor static func dump(to path: String) {
+        let store = Store.shared
+        var tabs: [[String: Any]] = []
+        for (id, t) in store.tabs.sorted(by: { $0.key < $1.key }) {
+            var regions: [String: Any] = [:]
+            for (name, items) in t.regions {
+                regions[name] = items.map { item -> [Any] in
+                    var tag = String(describing: item).split(separator: "(").first.map(String.init) ?? ""
+                    if case .image(_, _, _, _, let state, _) = item { tag = "image:\(state.rawValue)" }
+                    return [tag, item.text]
+                }
+            }
+            tabs.append(["tab": id, "address": t.address, "network": t.network, "network_name": t.networkName, "host": t.host,
+                         "title": t.title, "language": t.language, "old": t.old, "action": t.action, "back": t.back,
+                         "forward": t.forward, "notice": t.notice ?? "", "details": t.details, "zoom": t.zoom,
+                         "finding": t.finding, "matches": store.findMatches(id), "find_index": t.findIndex, "regions": regions])
+        }
+        let out: [String: Any] = ["tabs": tabs, "networks": store.networks.map { ["id": $0.id, "state": $0.state] },
+                                  "windows": NSApp.windows.filter { $0.isVisible }.count]
+        do {
+            let data = try JSONSerialization.data(withJSONObject: out, options: [.prettyPrinted, .sortedKeys])
+            try data.write(to: URL(fileURLWithPath: path))
+        } catch { NSLog("viewer: dump failed: \(error)") }
     }
 
     @MainActor static func launched() {

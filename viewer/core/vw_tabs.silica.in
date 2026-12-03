@@ -334,13 +334,19 @@ fn cmd_notice(tab: int64, text: string) -> boolean {
 
 fn cmd_render(x: $TAB$, network_name: string, old: boolean) -> boolean {
     sequence proc[mem(normal), transport]
-        b: string <- encode((:etf), (:render, { address: x.address, host: host_shown(x.host, x.port), language: "", network_name: network_name, old: old, tab: x.tab, title: "" }))
+        b: string <- encode((:etf), (:render, { action: x.action, address: x.address, host: host_shown(x.host, x.port), language: "", network: x.net, network_name: network_name, old: old, tab: x.tab, title: "" }))
     produces pure vw_send@post(b) end
 }
 
 fn cmd_title(tab: int64, text: string) -> boolean {
     sequence proc[mem(normal), transport]
         b: string <- encode((:etf), (:title, { tab: tab, text: text }))
+    produces pure vw_send@post(b) end
+}
+
+fn cmd_language(tab: int64, text: string) -> boolean {
+    sequence proc[mem(normal), transport]
+        b: string <- encode((:etf), (:language, { tab: tab, text: text }))
     produces pure vw_send@post(b) end
 }
 
@@ -376,9 +382,9 @@ fn cmd_cancel(rq: int64) -> boolean {
     produces pure vw_send@post(b) end
 }
 
-fn cmd_open_tab(rf: int64) -> boolean {
+fn cmd_open_tab(rf: int64, window: boolean) -> boolean {
     sequence proc[mem(normal), transport]
-        b: string <- encode((:etf), (:open_tab, { ref: rf, window: 0 }))
+        b: string <- case window of { true -> encode((:etf), (:open_window, { ref: rf })); false -> encode((:etf), (:open_tab, { ref: rf, window: 0 })) }
     produces pure vw_send@post(b) end
 }
 
@@ -439,6 +445,9 @@ fn tabs(msg: string, st: $CS$) -> (:no_reply, $CS$) {
         (:ok, (:forward, f: { tab: int64 })) -> (:no_reply, with_ts(st, go_forward(ts, f.tab)));
         (:ok, (:reload, r: { tab: int64 })) -> (:no_reply, with_ts(st, reload(ts, r.tab)));
         (:ok, (:outside_link, o: { text: string })) -> (:no_reply, with_ts(st, open_outside(ts, o.text)));
+        (:ok, (:stop, s: { tab: int64 })) -> (:no_reply, with_ts(st, stop(ts, s.tab)));
+        (:ok, (:follow_new, f: { item: int64, tab: int64, window: boolean })) -> (:no_reply, with_ts(st, follow_new(ts, f.tab, f.item, f.window)));
+        (:ok, (:reopen, r: { action: boolean, text: string })) -> (:no_reply, with_ts(st, open_in_new(ts, r.text, case r.action of { true -> "action"; false -> "outside" }, false)));
         (:ok, (:tick, k: {})) -> (:no_reply, with_ts(st, tick(ts)));
         (:ok, (:nets, v: { list: $NETVS$ })) -> (:no_reply, with_ts(st, ts_nets(ts, v.list)));
         (:ok, (:resync, r: {})) -> { _: boolean <- resync(ts.list, ts.nets); (:no_reply, with_ts(st, ts)) };
@@ -450,7 +459,7 @@ fn tabs(msg: string, st: $CS$) -> (:no_reply, $CS$) {
 
 fn find_out(l: $OUTLS$, rf: int64) -> $OUTL$ {
     case l of {
-        []: $OUTLS$ -> { ref: 0, text: "" };
+        []: $OUTLS$ -> { ref: 0, text: "", mode: "" };
         [h: $OUTL$, t: $OUTLS$] -> case h.ref == rf of { true -> h; false -> find_out(t, rf) }
     }
 }
@@ -465,9 +474,18 @@ fn drop_out(l: $OUTLS$, rf: int64) -> $OUTLS$ {
 fn opened(ts: $TS$, tab: int64, window: int64, rf: int64) -> $TS$ {
     ts1: $TS$ <- ts_list(ts, put_tab(ts.list, blank(tab, window)));
     o: $OUTL$ <- find_out(ts.outs, rf);
+    ts2: $TS$ <- ts_outs(ts1, drop_out(ts1.outs, rf));
+    x: $TAB$ <- find_tab(ts2.list, tab);
+    a: $ADDR$ <- vw_address@parse(o.text, default_port());
     case rf != 0 and o.ref == rf of {
-        true -> go_to(ts_outs(ts1, drop_out(ts1.outs, rf)), tab, o.text, false);
-        false -> ts1
+        false -> ts1;
+        true -> case o.mode == "action" of {
+            true -> render_action_note(ts2, x, o.text);
+            false -> case o.mode == "direct" and a.ok of {
+                true -> case usable(ts2, tab, a) of { true -> start_render(ts2, x, a, "direct", false, false); false -> ts2 };
+                false -> go_to(ts2, tab, o.text, false)
+            }
+        }
     }
 }
 
@@ -491,9 +509,54 @@ fn drop_images(tab: int64, l: $IMGS$) -> boolean {
 }
 
 // a link from outside the viewer, or to another added network (vocabulary 5.6): a new tab, then the address bar's path
-fn open_outside(ts: $TS$, text: string) -> $TS$ {
-    _: boolean <- cmd_open_tab(ts.ref);
-    ts_ref(ts_outs(ts, cons_out({ ref: ts.ref, text: text }, ts.outs)), ts.ref + 1)
+fn open_outside(ts: $TS$, text: string) -> $TS$ { open_in_new(ts, text, "outside", false) }
+
+// an address in a new tab (or window), asked as `mode` says once the tab exists
+fn open_in_new(ts: $TS$, text: string, mode: string, window: boolean) -> $TS$ {
+    _: boolean <- cmd_open_tab(ts.ref, window);
+    ts_ref(ts_outs(ts, cons_out({ ref: ts.ref, text: text, mode: mode }, ts.outs)), ts.ref + 1)
+}
+
+// A link opened in a new tab or window (shell/menus-v1.md MS-6): to the same network it is asked at once, as a link
+// followed in place; to another network, as a link from outside.
+fn follow_new(ts: $TS$, tab: int64, item: int64, window: boolean) -> $TS$ {
+    x: $TAB$ <- find_tab(ts.list, tab);
+    r: $IREF$ <- find_ref(x.refs, item);
+    a: $ADDR$ <- vw_address@parse(r.to, default_port());
+    case x.tab == 0 or r.kind != "link" or not a.ok of {
+        true -> ts;
+        false -> open_in_new(ts, r.to, case network_of(ts.nets, host_key(a)).id == x.net of { true -> "direct"; false -> "outside" }, window)
+    }
+}
+
+// Stop (shell/menus-v1.md, View > Stop): every request the tab waits for is cancelled; regions that were waiting show
+// "could not be fetched" with "try again", and images still loading fail.
+fn stop(ts: $TS$, tab: int64) -> $TS$ {
+    x: $TAB$ <- find_tab(ts.list, tab);
+    case x.tab == 0 of {
+        true -> ts;
+        false -> {
+            _: boolean <- cancel_all(x.waits);
+            done(stop_each(tx_of(ts, tab_waits(x, none_waits())), x.waits))
+        }
+    }
+}
+
+fn stop_each(t: $TX$, l: $WAITS$) -> $TX$ {
+    case l of {
+        []: $WAITS$ -> t;
+        [w: $WAIT$, rest: $WAITS$] -> stop_each(stop_one(t, w), rest)
+    }
+}
+
+fn stop_one(t: $TX$, w: $WAIT$) -> $TX$ {
+    case w.kind == "part" or (w.kind == "mark" and w.then == "image") of {
+        true -> image_stopped(t, w.n);
+        false -> case w.kind == "first" or w.kind == "tied" or (w.kind == "mark" and (w.then == "first" or w.then == "tied")) of {
+            true -> case trg_find(t.x.regions, w.region).name == "" of { true -> t; false -> fail_region(t, w.region, failed_item(true)) };
+            false -> t
+        }
+    }
 }
 
 // ---- starting a render
@@ -816,8 +879,9 @@ fn carry_out(t: $TX$, w: $WAIT$, body: string) -> $TX$ {
     case c.fail != "" of {
         true -> fail_region(t, w.region, case c.newer of { true -> note("This page needs a newer viewer."); false -> failed_item(true) });
         false -> {
-            r: $AP$ <- apply(c.ops, { regions: start, touched: only(w.region), title: "", emptied: vw_etf@none_s(), cleared: vw_etf@none_s(), keep: 0 });
+            r: $AP$ <- apply(c.ops, { regions: start, touched: only(w.region), title: "", emptied: vw_etf@none_s(), cleared: vw_etf@none_s(), keep: 0, language: "" });
             _: boolean <- case r.title != "" of { true -> cmd_title(x.tab, r.title); false -> true };
+            _: boolean <- case r.language != "" of { true -> cmd_language(x.tab, r.language); false -> true };
             _: boolean <- post_regions(x.tab, r.regions, vw_etf@rev_s(r.touched));
             x1: $TAB$ <- prune(x, start, r.emptied, r.cleared);
             x2: $TAB$ <- { tab: x1.tab, window: x1.window, address: x1.address, net: x1.net, host: x1.host, port: x1.port, title: case r.title != "" of { true -> r.title; false -> x1.title },
@@ -863,30 +927,33 @@ fn apply(ops: $OPS$, p: $AP$) -> $AP$ {
 fn step(o: $OP$, p: $AP$) -> $AP$ {
     l: $TRGS$ <- p.regions;
     case o.op == "item" of {
-        true -> { regions: add_item(l, o.region, o.data), touched: touch(p.touched, o.region), title: p.title, emptied: p.emptied, cleared: p.cleared, keep: p.keep };
+        true -> { regions: add_item(l, o.region, o.data), touched: touch(p.touched, o.region), title: p.title, emptied: p.emptied, cleared: p.cleared, keep: p.keep, language: p.language };
         false -> case o.op == "make" of {
             true -> {
                 parent: $TRG$ <- trg_find(l, o.region);
                 l2: $TRGS$ <- add_item(l, o.region, region_item(o.name));
-                { regions: cons_trg({ name: o.name, parent: o.region, depth: parent.depth + 1, items: vw_etf@none_s() }, l2), touched: touch(touch(p.touched, o.region), o.name), title: p.title, emptied: p.emptied, cleared: p.cleared, keep: p.keep }
+                { regions: cons_trg({ name: o.name, parent: o.region, depth: parent.depth + 1, items: vw_etf@none_s() }, l2), touched: touch(touch(p.touched, o.region), o.name), title: p.title, emptied: p.emptied, cleared: p.cleared, keep: p.keep, language: p.language }
             };
             false -> case o.op == "empty" of {
-                true -> { regions: set_items(trg_cut(l, l, o.region, true), o.region, vw_etf@none_s()), touched: touch(p.touched, o.region), title: p.title, emptied: vw_etf@cons_s(o.region, p.emptied), cleared: p.cleared, keep: p.keep };
+                true -> { regions: set_items(trg_cut(l, l, o.region, true), o.region, vw_etf@none_s()), touched: touch(p.touched, o.region), title: p.title, emptied: vw_etf@cons_s(o.region, p.emptied), cleared: p.cleared, keep: p.keep, language: p.language };
                 false -> case o.op == "clear" of {
-                    true -> { regions: set_items(trg_cut(l, l, o.region, true), o.region, vw_etf@none_s()), touched: touch(p.touched, o.region), title: p.title, emptied: p.emptied, cleared: vw_etf@cons_s(o.region, p.cleared), keep: p.keep };
+                    true -> { regions: set_items(trg_cut(l, l, o.region, true), o.region, vw_etf@none_s()), touched: touch(p.touched, o.region), title: p.title, emptied: p.emptied, cleared: vw_etf@cons_s(o.region, p.cleared), keep: p.keep, language: p.language };
                     false -> case o.op == "remove" of {
                         true -> {
                             r: $TRG$ <- trg_find(l, o.region);
                             l2: $TRGS$ <- set_items(trg_cut(l, l, o.region, false), r.parent, without(trg_find(l, r.parent).items, region_item(o.region)));
-                            { regions: l2, touched: touch(touch(p.touched, r.parent), o.region), title: p.title, emptied: p.emptied, cleared: vw_etf@cons_s(o.region, p.cleared), keep: p.keep }
+                            { regions: l2, touched: touch(touch(p.touched, r.parent), o.region), title: p.title, emptied: p.emptied, cleared: vw_etf@cons_s(o.region, p.cleared), keep: p.keep, language: p.language }
                         };
                         false -> case o.op == "title" of {
-                            true -> { regions: l, touched: p.touched, title: o.data, emptied: p.emptied, cleared: p.cleared, keep: p.keep };
-                            false -> case o.op == "keep" of {
-                                true -> { regions: l, touched: p.touched, title: p.title, emptied: p.emptied, cleared: p.cleared, keep: o.n };
+                            true -> { regions: l, touched: p.touched, title: o.data, emptied: p.emptied, cleared: p.cleared, keep: p.keep, language: p.language };
+                            false -> case o.op == "language" and o.region == "" of {
+                                true -> { regions: l, touched: p.touched, title: p.title, emptied: p.emptied, cleared: p.cleared, keep: p.keep, language: o.data };
+                                false -> case o.op == "keep" of {
+                                true -> { regions: l, touched: p.touched, title: p.title, emptied: p.emptied, cleared: p.cleared, keep: o.n, language: p.language };
                                 false -> case o.op == "fetch" of {
-                                    true -> { regions: show_only(l, o.region, loading()), touched: touch(p.touched, o.region), title: p.title, emptied: vw_etf@cons_s(o.region, p.emptied), cleared: p.cleared, keep: p.keep };
+                                    true -> { regions: show_only(l, o.region, loading()), touched: touch(p.touched, o.region), title: p.title, emptied: vw_etf@cons_s(o.region, p.emptied), cleared: p.cleared, keep: p.keep, language: p.language };
                                     false -> p
+                                }
                                 }
                             }
                         }
@@ -1109,15 +1176,18 @@ fn part_done(ts: $TS$, rq: int64, good: boolean, length: int64) -> $TS$ {
     }
 }
 
-fn image_failed(t: $TX$, item: int64) -> $TX$ {
+fn image_failed(t: $TX$, item: int64) -> $TX$ { pump_parts(image_stopped(t, item)) }
+
+// the image shows "could not be fetched", asks for nothing more, and its bytes are freed
+fn image_stopped(t: $TX$, item: int64) -> $TX$ {
     g: $IMG$ <- find_img(t.x.imgs, item);
-    case g.item == 0 of {
+    case g.item == 0 or (g.asked >= g.size and not g.ok) of {
         true -> t;
         false -> {
             x: $TAB$ <- show_image(t.x, g, "failed");
-            g2: $IMG$ <- img_ok(img_asked(g, g.size), false);
+            g2: $IMG$ <- img_inflight(img_ok(img_asked(g, g.size), false), 0);
             _: boolean <- cmd_drop_image(x.tab, g.item);
-            pump_parts(tx_x(t, tab_imgs(x, put_img(x.imgs, g2))))
+            tx_x(t, tab_imgs(x, put_img(x.imgs, g2)))
         }
     }
 }

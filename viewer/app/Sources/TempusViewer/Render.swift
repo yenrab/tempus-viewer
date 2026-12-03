@@ -22,25 +22,64 @@ struct RenderView: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 0) {
-                    if state.old {
-                        Label("An old copy: the network could not be reached.", systemImage: "clock.arrow.circlepath")
-                            .foregroundStyle(.secondary).padding(.bottom, 8)
+            ScrollViewReader { proxy in
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 0) {
+                        if state.old {
+                            Label("An old copy: the network could not be reached.", systemImage: "clock.arrow.circlepath")
+                                .foregroundStyle(.secondary).padding(.bottom, 8)
+                        }
+                        RegionView(tab: tab, name: "main")
                     }
-                    RegionView(tab: tab, name: "main")
+                    .padding(20)
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                .padding(20)
-                .frame(maxWidth: .infinity, alignment: .leading)
+                .onChange(of: state.findIndex) { _, _ in scrollToMatch(proxy) }
+                .onChange(of: state.find) { _, _ in scrollToMatch(proxy) }
             }
             .textSelection(.enabled)
             .environment(\.openURL, OpenURLAction { url in
-                if url.scheme == itemScheme, let item = Int64(url.host() ?? "") {
-                    CoreLink.shared.push("follow", ["tab": .int(tab), "item": .int(item)])
-                }
+                if url.scheme == itemScheme, let item = Int64(url.host() ?? "") { follow(tab: tab, item: item) }
                 return .handled
             })
+            .dynamicTypeSize(textSize(state.zoom))
         }
+    }
+}
+
+extension RenderView {
+    func scrollToMatch(_ proxy: ScrollViewProxy) {
+        let ids = store.findMatches(tab)
+        guard !ids.isEmpty else { return }
+        withAnimation { proxy.scrollTo(ids[(store.tabs[tab]?.findIndex ?? 0) % ids.count], anchor: .center) }
+    }
+}
+
+/// Follows a link: in place, or with ⌘ in a new tab (⇧⌘: in front) (shell/menus-v1.md section 2, MS-6).
+@MainActor func follow(tab: Int64, item: Int64) {
+    let flags = NSEvent.modifierFlags
+    if flags.contains(.command) {
+        Store.shared.followNew(tab, item, window: false, front: flags.contains(.shift))
+    } else {
+        CoreLink.shared.push("follow", ["tab": .int(tab), "item": .int(item)])
+    }
+}
+
+/// The text size steps of View > Make Text Bigger and Smaller (MS-4), on top of the system's own size.
+func textSize(_ step: Int) -> DynamicTypeSize {
+    let sizes: [DynamicTypeSize] = [.xSmall, .small, .medium, .large, .xLarge, .xxLarge, .xxxLarge, .accessibility1, .accessibility2]
+    return sizes[max(0, min(sizes.count - 1, 3 + step))]
+}
+
+/// What a link offers on a right click (shell/menus-v1.md section 4).
+@ViewBuilder func linkMenu(tab: Int64, item: Int64, to: String, text: String? = nil) -> some View {
+    let suffix = text.map { " “\($0)”" } ?? ""
+    Button("Open Link\(suffix)") { CoreLink.shared.push("follow", ["tab": .int(tab), "item": .int(item)]) }
+    Button("Open Link\(suffix) in New Tab") { Store.shared.followNew(tab, item, window: false, front: true) }
+    Button("Open Link\(suffix) in New Window") { Store.shared.followNew(tab, item, window: true, front: true) }
+    Button("Copy Link Address\(suffix)") {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(to, forType: .string)
     }
 }
 
@@ -51,9 +90,15 @@ struct RegionView: View {
 
     var body: some View {
         let items = store.tabs[tab]?.regions[name] ?? []
+        let matches = store.findMatches(tab)
+        let current = matches.isEmpty ? "" : matches[(store.tabs[tab]?.findIndex ?? 0) % matches.count]
         VStack(alignment: .leading, spacing: 10) {
-            ForEach(Array(items.enumerated()), id: \.offset) { _, item in
+            ForEach(Array(items.enumerated()), id: \.offset) { i, item in
+                let id = "\(name)#\(i)"
                 ItemView(tab: tab, region: name, item: item)
+                    .background(matches.contains(id) ? (id == current ? Color.orange.opacity(0.35) : Color.yellow.opacity(0.25)) : .clear,
+                                in: RoundedRectangle(cornerRadius: 3))
+                    .id(id)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -95,7 +140,13 @@ struct ItemView: View {
                 .accessibilityAddTraits(.isHeader)
                 .accessibilityHeading(headingLevel(level))
         case .paragraph(let runs):
+            let links = runs.compactMap { r -> (String, String, Int64)? in if case .link(let t, let to, let i) = r { return (t, to, i) }; return nil }
             Text(attributed(runs)).fixedSize(horizontal: false, vertical: true)
+                .contextMenu {
+                    ForEach(Array(links.enumerated()), id: \.offset) { _, l in
+                        if links.count > 1 { Menu(l.0) { linkMenu(tab: tab, item: l.2, to: l.1) } } else { linkMenu(tab: tab, item: l.2, to: l.1) }
+                    }
+                }
         case .list(let items, let ordered):
             VStack(alignment: .leading, spacing: 4) {
                 ForEach(Array(items.enumerated()), id: \.offset) { i, runs in
@@ -121,9 +172,10 @@ struct ItemView: View {
         case .rule:
             Divider()
         case .linkBlock(let text, let to, let item):
-            Button(text) { CoreLink.shared.push("follow", ["tab": .int(tab), "item": .int(item)]) }
+            Button(text) { follow(tab: tab, item: item) }
                 .buttonStyle(.link)
                 .help(to)
+                .contextMenu { linkMenu(tab: tab, item: item, to: to) }
         case .table(let caption, let columns, let rows):
             TableItem(caption: caption, columns: columns, rows: rows)
         case .image(let alt, let width, let height, let image, let state, let data):
@@ -192,6 +244,12 @@ struct ImageItem: View {
             }
         }
         .frame(width: CGFloat(width), height: CGFloat(height))
+        .contextMenu {
+            if state == .ready, let picture = decoded {
+                Button("Copy Image") { NSPasteboard.general.clearContents(); NSPasteboard.general.writeObjects([picture]) }
+            }
+            Button("Copy Description") { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(alt, forType: .string) }
+        }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(alt)
         .accessibilityAddTraits(.isImage)

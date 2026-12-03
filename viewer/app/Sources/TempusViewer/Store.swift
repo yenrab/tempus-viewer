@@ -2,6 +2,7 @@
 // it. Only the core's commands change a render (host-interface/v1.md 6.2); the host never edits inside a region (HI-4).
 import Foundation
 import SwiftUI
+import AppKit
 
 /// A run of inline text (vocabulary 5.3). A link carries its `item`; `to` is kept for the tooltip only.
 enum Run: Hashable {
@@ -39,6 +40,9 @@ enum Field: Hashable {
     }
     var name: String {
         switch self { case .text(let n, _, _), .choice(let n, _, _, _), .tick(let n, _, _): return n }
+    }
+    var label: String {
+        switch self { case .text(_, let l, _), .choice(_, let l, _, _), .tick(_, let l, _): return l }
     }
     var initial: String {
         switch self {
@@ -120,8 +124,33 @@ enum Item: Hashable {
     }
 }
 
+extension Item {
+    /// the item's words, for find in page
+    var text: String {
+        func plain(_ runs: [Run]) -> String {
+            runs.map { r -> String in
+                switch r { case .plain(let t), .emph(let t), .strong(let t), .code(let t): return t; case .link(let t, _, _): return t }
+            }.joined()
+        }
+        switch self {
+        case .heading(_, let t), .preformatted(let t), .note(let t): return t
+        case .paragraph(let r): return plain(r)
+        case .list(let items, _): return items.map(plain).joined(separator: "\n")
+        case .quotation(let r, let cite): return plain(r) + "\n" + cite
+        case .linkBlock(let t, _, _): return t
+        case .table(let caption, let columns, let rows): return ([caption] + columns + rows.flatMap { $0 }).joined(separator: "\n")
+        case .image(let alt, _, _, _, _, _): return alt
+        case .button(let label, _): return label
+        case .form(let fields, let label, _): return ([label] + fields.map(\.label)).joined(separator: "\n")
+        case .rule, .region, .loading, .failed: return ""
+        }
+    }
+}
+
 struct TabState {
     var address = ""
+    var network = ""
+    var action = false
     var networkName = ""
     var host = ""
     var title = ""
@@ -132,6 +161,12 @@ struct TabState {
     var forward = false
     var notice: String?
     var rendered = false
+    // the window's own state (never the core's): the details panel, the text size step, the find bar
+    var details = false
+    var zoom = 0
+    var finding = false
+    var find = ""
+    var findIndex = 0
 }
 
 struct NetworkRow: Identifiable, Hashable {
@@ -158,6 +193,10 @@ final class Store: ObservableObject {
     private var openedBeforeReady: [(Int64, Int64)] = []
     /// `open_tab` refs waiting for their tab to appear (host-interface 6.2), oldest first
     private var pendingRefs: [Int64] = []
+    /// closed tabs, newest last, for Reopen Closed Tab (address, whether it came from an action)
+    private var closed: [(String, Bool)] = []
+    /// the window to bring back to the front when a link opened in a background tab appears (shell/menus-v1.md 2)
+    var refocus: NSWindow?
 
     func newTabId() -> Int64 { defer { nextTab += 1 }; return nextTab }
 
@@ -172,9 +211,47 @@ final class Store: ObservableObject {
     }
 
     func tabClosed(_ tab: Int64) {
+        if let t = tabs[tab], !t.address.isEmpty { closed.append((t.address, t.action)); if closed.count > 20 { closed.removeFirst() } }
         tabs[tab] = nil
         ImageStore.shared.dropTab(tab)
         CoreLink.shared.push("tab_closed", ["tab": .int(tab)])
+    }
+
+    var canReopen: Bool { !closed.isEmpty }
+
+    /// Find Next and Previous: the current match moves on (and wraps).
+    func findStep(_ tab: Int64, _ by: Int) {
+        let n = findMatches(tab).count
+        guard n > 0, let i = tabs[tab]?.findIndex else { return }
+        tabs[tab]?.findIndex = ((i + by) % n + n) % n
+    }
+
+    /// Find in page (requirement 13.1.4): the ids ("region#index") of the items whose text holds the search, in the order
+    /// they are shown, regions inside regions in place.
+    func findMatches(_ tab: Int64) -> [String] {
+        guard let t = tabs[tab], t.finding, !t.find.isEmpty else { return [] }
+        var out: [String] = []
+        func walk(_ region: String, _ depth: Int) {
+            guard depth < 40 else { return }
+            for (i, item) in (t.regions[region] ?? []).enumerated() {
+                if case .region(let inner) = item { walk(inner, depth + 1); continue }
+                if item.text.localizedCaseInsensitiveContains(t.find) { out.append("\(region)#\(i)") }
+            }
+        }
+        walk("main", 0)
+        return out
+    }
+
+    /// Reopen Closed Tab (MS-7): the core opens it; an action shows its note and is not asked again.
+    func reopen() {
+        guard let (address, action) = closed.popLast() else { return }
+        CoreLink.shared.push("reopen", ["text": .text(address), "action": .bool(action)])
+    }
+
+    /// A link in a new tab or window; in the background unless `front` (shell/menus-v1.md section 2).
+    func followNew(_ tab: Int64, _ item: Int64, window: Bool, front: Bool) {
+        refocus = front ? nil : NSApp.keyWindow
+        CoreLink.shared.push("follow_new", ["tab": .int(tab), "item": .int(item), "window": .bool(window)])
     }
 
     func act(_ tag: String, _ tab: Int64) {
@@ -210,6 +287,8 @@ final class Store: ObservableObject {
             guard let tab = m["tab"]?.intValue else { return }
             var t = tabs[tab] ?? TabState()
             t.address = m["address"]?.text ?? ""
+            t.network = m["network"]?.text ?? ""
+            t.action = m["action"]?.boolValue ?? false
             t.networkName = m["network_name"]?.text ?? ""
             t.host = m["host"]?.text ?? ""
             t.title = m["title"]?.text ?? ""
@@ -225,6 +304,9 @@ final class Store: ObservableObject {
         case "remove_region":
             guard let tab = m["tab"]?.intValue, let name = m["region"]?.text else { return }
             tabs[tab]?.regions[name] = nil
+        case "language":
+            guard let tab = m["tab"]?.intValue else { return }
+            tabs[tab]?.language = m["text"]?.text ?? ""
         case "title":
             guard let tab = m["tab"]?.intValue else { return }
             tabs[tab]?.title = m["text"]?.text ?? ""

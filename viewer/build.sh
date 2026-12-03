@@ -4,6 +4,7 @@
 #
 #   viewer/build.sh            core, host and bundle: build/TEMPUS Viewer.app
 #   viewer/build.sh core       the core and the C layer only: build/libviewer_core.a
+#   viewer/build.sh app        the host and bundle, keeping the core of the last build (when there is one)
 #
 #   SILICA_RELEASE, SILICA_COMPILER, SILICA_ROOT   see tools/silica_release.sh (default: the latest release, downloaded
 #                     into viewer/.deps/)
@@ -16,8 +17,9 @@ what=${1:-all}
 SILICA_DEPS="$here/.deps"
 . "$here/../tools/silica_release.sh"
 
-# ---- the core
+# ---- the core (skipped by `build.sh app` when it is already built)
 core="$here/build/core"
+if [ "$what" = "app" ] && [ -f "$here/build/libviewer_core.a" ]; then echo "core: kept from the last build"; else
 rm -rf "$core"
 mkdir -p "$core/dangerous_exposure_source/lib" "$core/dangerous_exposure_source/host"
 python3 "$here/core/gen.py" "$core"
@@ -44,6 +46,7 @@ rm -f "$here/build/libviewer_core.a"
 # shellcheck disable=SC2086
 ar rcs "$here/build/libviewer_core.a" $objs "$core/viewer_host.o"
 echo "core: built in $(( $(date +%s) - t0 )) s: $here/build/libviewer_core.a"
+fi
 [ "$what" = core ] && exit 0
 
 # ---- the host and the bundle

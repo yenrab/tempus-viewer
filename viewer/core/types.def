@@ -59,8 +59,9 @@ HES = List[$HE$, mem(normal)]
 # a kept reply (requirement 12.1): the address it answered, the reply, until when (monotonic ms)
 KEPT = { address: string, body: string, until: int64 }
 KEPTS = List[$KEPT$, mem(normal)]
-# a link from outside waiting for its tab (open_tab ref)
-OUTL = { ref: int64, text: string }
+# an address waiting for the tab it asked for (open_tab or open_window ref). mode: "outside" (the mark query first),
+# "direct" (a link the person opened in a new tab: asked at once) or "action" (a reopened action: not asked, a note)
+OUTL = { ref: int64, text: string, mode: string }
 OUTLS = List[$OUTL$, mem(normal)]
 # one tab: its id and window; the render: the address, its network, host and port, title, regions, what the items stand
 # for, the next item number (it runs on across renders, so an image number is never reused in a tab), automatic
@@ -76,13 +77,13 @@ TS = { list: $TABS$, nets: $NETVS$, rq: int64, kept: $KEPTS$, outs: $OUTLS$, ref
 TX = { ts: $TS$, x: $TAB$ }
 # what carrying out a reply's steps gives: the regions, the names touched (newest first), the title, the regions emptied
 # (by a tied reply or a fetch) and cleared or removed, and the keep time
-AP = { regions: $TRGS$, touched: List[string, mem(normal)], title: string, emptied: List[string, mem(normal)], cleared: List[string, mem(normal)], keep: int64 }
+AP = { regions: $TRGS$, touched: List[string, mem(normal)], title: string, emptied: List[string, mem(normal)], cleared: List[string, mem(normal)], keep: int64, language: string }
 
 CS = { n: int64, ts: $TS$, nw: $NW$ }
 SPEC = { id: atom, agent_type: :worker | :supervisor, initial_state: $CS$, behavior: fn(msg: string, state: $CS$) -> (:no_reply, $CS$), restart: :permanent | :temporary | :transient, shutdown: int64, flavor: :plain | :dangerous, state_policy: state_policy }
 
 # the events each actor decodes (host-interface/v1.md section 5); `nets` is the networks actor telling the tabs
-TABS_EV = (:tab_opened, { ref: int64, tab: int64, window: int64 }) | (:tab_closed, { tab: int64 }) | (:address, { tab: int64, text: string }) | (:resync, {}) | (:nets, { list: $NETVS$ }) | (:outcome, { body: string, req: int64, result: :ok | :failed }) | (:part, { length: int64, req: int64, result: :ok | :failed }) | (:follow, { item: int64, tab: int64 }) | (:press, { item: int64, tab: int64 }) | (:submit, { item: int64, tab: int64, values: List[string, mem(normal)] }) | (:edited, { item: int64, tab: int64 }) | (:retry, { region: string, tab: int64 }) | (:back, { tab: int64 }) | (:forward, { tab: int64 }) | (:reload, { tab: int64 }) | (:outside_link, { text: string }) | (:tick, {})
+TABS_EV = (:tab_opened, { ref: int64, tab: int64, window: int64 }) | (:tab_closed, { tab: int64 }) | (:address, { tab: int64, text: string }) | (:resync, {}) | (:nets, { list: $NETVS$ }) | (:outcome, { body: string, req: int64, result: :ok | :failed }) | (:part, { length: int64, req: int64, result: :ok | :failed }) | (:follow, { item: int64, tab: int64 }) | (:press, { item: int64, tab: int64 }) | (:submit, { item: int64, tab: int64, values: List[string, mem(normal)] }) | (:edited, { item: int64, tab: int64 }) | (:retry, { region: string, tab: int64 }) | (:back, { tab: int64 }) | (:forward, { tab: int64 }) | (:reload, { tab: int64 }) | (:outside_link, { text: string }) | (:tick, {}) | (:stop, { tab: int64 }) | (:follow_new, { item: int64, tab: int64, window: boolean }) | (:reopen, { action: boolean, text: string })
 TOKEN_FIELDS = { exp: int64, kid: string, nbf: int64, sub: string, typ: string }
 NETS_EV = (:start, { now: int64, stored: List[{ key: string, value: string }, mem(normal)] }) | (:file, { data: string, name: string }) | (:confirm, { ref: int64, yes: boolean }) | (:rename, { name: string, network: string }) | (:remove_network, { network: string }) | (:key_made, { network: string, pub: string, ref: int64 }) | (:token_checked, { fields: $TOKEN_FIELDS$, now: int64, ref: int64, result: :ok | :bad_signature | :bad_form }) | (:saved, { ref: int64, result: :ok | :failed }) | (:export_key, { network: string })
 

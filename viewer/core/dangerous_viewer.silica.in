@@ -116,7 +116,7 @@ fn pump(msg: string, st: $CS$) -> (:no_reply, $CS$) {
 fn owner(tag: string) -> string {
     case tag == "start" or tag == "file" or tag == "confirm" or tag == "rename" or tag == "remove_network" or tag == "key_made" or tag == "token_checked" or tag == "saved" or tag == "export_key" of {
         true -> "networks";
-        false -> case tag == "tab_opened" or tag == "tab_closed" or tag == "address" or tag == "resync" or tag == "outcome" or tag == "part" or tag == "follow" or tag == "press" or tag == "submit" or tag == "edited" or tag == "retry" or tag == "back" or tag == "forward" or tag == "reload" or tag == "outside_link" of {
+        false -> case tag == "tab_opened" or tag == "tab_closed" or tag == "address" or tag == "resync" or tag == "outcome" or tag == "part" or tag == "follow" or tag == "press" or tag == "submit" or tag == "edited" or tag == "retry" or tag == "back" or tag == "forward" or tag == "reload" or tag == "outside_link" or tag == "stop" or tag == "follow_new" or tag == "reopen" of {
             true -> "tabs";
             false -> case tag == "quit" of { true -> "quit"; false -> "" }
         }

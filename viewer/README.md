@@ -8,19 +8,21 @@ C layer and ETF messages of `../host-interface/v1.md`.
 | `core/` | The Silica core. `*.silica.in` files have `$NAME$` types substituted from `types.def` by `gen.py` (Silica has no type aliases). |
 | `host/` | The C layer (host-interface section 2): the event queue and the command hand-off. |
 | `app/` | The SwiftUI host, a Swift package that depends on BEES's Swift library in place (requirement 2.7). |
-| `test/` | `test_core.py`, `test_networks.py`, `test_render.py`, `test_act.py`: the core driven through the C layer with no window (`core_drive.c`, which reads its events from a file). `test_check.py`: the reply checker against the conformance set and every reference reply, through a TEST ONLY program (`dangerous_check_test.silica.in`). `test_pacer.py`: the host's pace of requests (`pacer/main.swift` compiled with `Pacer.swift`). |
+| `test/` | `test_core.py`, `test_networks.py`, `test_render.py`, `test_act.py`: the core driven through the C layer with no window (`core_drive.c`, which reads its events from a file). `test_check.py`: the reply checker against the conformance set and every reference reply, through a TEST ONLY program (`dangerous_check_test.silica.in`). `test_pacer.py`: the host's pace of requests (`pacer/main.swift` compiled with `Pacer.swift`). `test_flows.py`: the built app against the live test network, driven by `VIEWER_STEPS` and checked through `dump`. |
 
 ## Building and running
 
     tools/make_signing_cert.sh # once per machine: the development signing identity (see Decisions)
     viewer/build.sh            # the core, the host and build/TEMPUS Viewer.app
     viewer/build.sh core       # the core and the C layer only (build/libviewer_core.a)
+    viewer/build.sh app        # the host and the bundle, keeping the last core (the core takes about 4 minutes)
     viewer/test/test_core.py   # after build.sh core
     viewer/test/test_networks.py
     viewer/test/test_check.py
     viewer/test/test_render.py
     viewer/test/test_act.py    # about a minute: three cases wait for a 5 s refresh
     viewer/test/test_pacer.py  # needs only swiftc
+    viewer/test/test_flows.py  # the whole app against the live test network (starts and stops it); about 3 minutes
 
 Against the live test network (`testnet/network.sh start`), in a state kept apart from the person's (no Keychain):
 
@@ -51,7 +53,7 @@ environment. Development hooks (`app/Sources/TempusViewer/DevHooks.swift`): `VIE
 | 2 | Networks: network and pass files checked in the core, keys made and kept in the Keychain, token check with the BEES library, the network list window, kept state | done 2026-12-02 |
 | 3 | Requests and replies: `request`/`outcome` through the BEES library, the reply checker (structural ETF walk, OI-28) against the 50 conformance cases, render assembly | done 2026-12-02: pages of the live test network render; `fetch` and images in parts wait for milestone 4 |
 | 4 | Acting: links, buttons, forms, regions, `fetch`, `refresh`, images in parts, history, kept copies, the mark query for outside links, slowing down | done 2026-12-03 |
-| 5 | The shell: the menus of `../shell/menus-v1.md`, find in page, the details panel; the flow tests against the test network | |
+| 5 | The shell: the menus of `../shell/menus-v1.md`, find in page, the details panel; the flow tests against the test network | done 2026-12-03 (see below for what is left) |
 
 ## Decisions and findings so far
 
@@ -91,6 +93,15 @@ environment. Development hooks (`app/Sources/TempusViewer/DevHooks.swift`): `VIE
   started in any second and 2 in flight; after a failure 1 s, doubling to 60 s, and one request at a time until one
   succeeds. The core never needs a clock for it; timed refreshes take the pump's tick (every 300 ms) and Silica's
   monotonic clock.
+- **The shell (milestone 5)**: the menus of `../shell/menus-v1.md` except what belongs to messages (New Message, the
+  sidebar, the messages window: phase 2) and Help (no help book yet). Reload is disabled for a render from an action;
+  Reopen Closed Tab shows an action's note instead of asking it; ⌘-click opens a link in a background tab, ⇧⌘-click in
+  front; ⌥Return in the address bar opens the address in a new tab; Escape closes the find bar or stops loading. The
+  page title leaves the toolbar (it still names the window and its tab), so the address and the network always fit.
+  Settings (⌘,) shows the limits of section 11 as starting values; changing them is not offered yet.
+- **Left for later in the shell**: ⌘Return on a focused link; Show Details in the network list's menu; Space and ⌘↑/⌘↓
+  are the system's scroll view's own keys, not checked one by one; the window snapshot (`VIEWER_SNAPSHOT`) does not
+  draw the inspector column, so the details panel is checked with `snapshot_details`, which draws it on its own.
 - **Found in the test network while testing milestone 4** (fixed there): its links named port 481, where nothing
   listens, instead of its bridge's 24401; and its authority node gave no mark for `image_part`, so every image failed.
 - **Test drivers must not read events from stdin**: the Silica runtime reads stdin too, and the two readers took bytes

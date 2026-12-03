@@ -211,6 +211,30 @@ def main():
     check("in that tab the mark query comes first, and a does-something name is refused",
           requests(cmds) == [(1, "tempus_mark", [b"restart_node"])] and tags(m) == ["note"] and b"not opened" in m[0][1]["text"], (requests(cmds), m))
 
+    # ---- the shell's acts (milestone 5): stop, links in a new tab, reopen, what render tells the host
+    cmds, code, err = run(READY + page("home") + [outcome(2, reply("home")), ("wait", 200)] + n.END)
+    r = n.by(cmds, "render")[-1]
+    check("render names the network and says whether the page came from an action", r["network"] == b"bees-test" and r["action"] in (False, "false"), r)
+    check("the page's language goes to the host", n.by(cmds, "language") == [{"tab": 1, "text": b"en"}], n.by(cmds, "language"))
+    cmds, code, err = run(node + ask("press", tab=1, item=btn) + n.END)
+    check("a render from an action says so", n.by(cmds, "render")[-1]["action"] in (True, "true"), n.by(cmds, "render")[-1])
+    cmds, code, err = run(READY + page("home") + [outcome(2, reply("home")), ("wait", 200)] + ask("stop", tab=1) + n.END)
+    st = regions(cmds).get("status", [])
+    check("Stop cancels what the tab waits for, and its region shows try again", n.by(cmds, "cancel") == [{"req": 3}] and tags(st) == ["failed"], (n.by(cmds, "cancel"), st))
+    cmds, code, err = run(gal + [outcome(3, LOOK), ("wait", 200)] + ask("stop", tab=1) + n.END)
+    states = [i[1]["state"] for i in regions(cmds)["main"] if i[0] == "image"]
+    check("Stop fails images still loading", states == ["failed"] * 3 and len(n.by(cmds, "part")) == 1, (states, len(n.by(cmds, "part"))))
+    cmds, code, err = run(dir_ + ask("follow_new", tab=1, item=intro, window=False) + [ev("tab_opened", window=2, tab=2, ref=1), ("wait", 200)] + n.END)
+    check("a link opened in a new tab asks for a tab", n.by(cmds, "open_tab") == [{"ref": 1, "window": 0}], n.by(cmds, "open_tab"))
+    check("and, on the same network, is asked there at once", requests(cmds)[2:] == [(3, "docs_intro", [])] and n.by(cmds, "render")[-1]["tab"] == 2, requests(cmds))
+    cmds, code, err = run(dir_ + ask("follow_new", tab=1, item=intro, window=True) + n.END)
+    check("or in a new window", n.by(cmds, "open_window") == [{"ref": 1}], n.by(cmds, "open_window"))
+    cmds, code, err = run(READY + ask("reopen", text=b"tempus://127.0.0.1:24401/restart_node", action=True) + [ev("tab_opened", window=2, tab=2, ref=1), ("wait", 200)] + n.END)
+    m = regions(cmds, 2).get("main", [])
+    check("a reopened action is not asked again (12.3)", requests(cmds) == [] and tags(m) == ["note"] and b"result of an action" in m[0][1]["text"], (requests(cmds), m))
+    cmds, code, err = run(READY + ask("reopen", text=b"tempus://127.0.0.1:24401/home", action=False) + [ev("tab_opened", window=2, tab=2, ref=1), ("wait", 200)] + n.END)
+    check("a reopened page asks the mark query first", requests(cmds) == [(1, "tempus_mark", [b"home"])], requests(cmds))
+
     # ---- closing a tab
     cmds, code, err = run(gal + [outcome(3, LOOK), ("wait", 200), ev("tab_closed", tab=1), ("wait", 200)] + n.END)
     check("closing a tab cancels its requests and frees its images", len(n.by(cmds, "drop_image")) == 3 and n.by(cmds, "cancel"), (n.by(cmds, "drop_image"), n.by(cmds, "cancel")))
