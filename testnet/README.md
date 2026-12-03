@@ -100,12 +100,12 @@ reply, so the script reads the raw frame bytes (OI-19).
 | `bridge` | TEMPUS 24401 | every `viewer:` name, routed onward; its own TRUST side is configured on 24406 and nothing listens |
 
 `run_all.sh` calls every name and every page through the bridge and compares the decoded value and the verbatim bytes with
-`data/out/replies`; asks `viewer:mark` for all 20 names and compares with `index.json`; and checks that `fail` and a
+`data/out/replies`; asks `viewer:tempus_mark` for all 20 names and compares with `index.json`; and checks that `fail` and a
 refusal look the same to the client, that `slow` answers within the window, that an unexported name and a wrong arity
 are refused, and that `image_part` serves the 234 KB photo in two parts.
 
-- **The mark query is a stand-in.** `viewer:mark/1` takes the name and the bridge asks `authority` (`mark_of/1`). The real
-  form is still an open BEES-side question (OI-3).
+- **The mark query** is `viewer:tempus_mark/1`, the form every network publishes (requirement 5.11, ruled 2026-12-03):
+  it takes the name and the bridge asks `authority` (`mark_of/1`).
 - **Images** are embedded as 8192-hex-character chunk literals, because one 468 KB literal did not finish compiling
   (compile time is roughly quadratic in the size of a single literal and linear across literals).
 - **`slow`** is a busy loop (Silica has no sleep a worker can call), so its delay is machine dependent: 1.4 to 1.5 s here.
@@ -233,7 +233,7 @@ reference bytes: no problem found. Numbers of the run of 2026-11-24 (Apple M1 Ma
 | image part 65536 B | 65589 | 18.2 | 29.4 | 4.4 | 13.8 |
 | image part 131000 B | 131053 | 25.7 | 45.5 | 4.5 | 21.1 |
 | the 234 KB image, 2 parts in sequence | 234174 | 48.9 | 69.4 | 9.2 | 39.0 |
-| `viewer:mark` (stand-in) | | 11.6 | 12.5 | | 7.0 |
+| `viewer:tempus_mark` | | 11.6 | 12.5 | | 7.0 |
 
 Screens (sequential / parallel with 4 at once, median): home frame + status 25.8 / 25.7; nodes frame + 2 regions + one node 64.2 / 54.9;
 gallery frame + 4 image parts 87.0 / 80.1. The p95 values of 22 to 33 ms in some rows are single stalls of about 20 ms (a delayed

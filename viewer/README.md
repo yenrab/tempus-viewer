@@ -56,13 +56,13 @@ environment. Development hooks (`app/Sources/TempusViewer/DevHooks.swift`): `VIE
   each actor using its own fields: a supervisor's children must share one message type and one state type. Commands are
   written byte by byte (`vw_etf`), because a region's content is a list of items of many shapes; events are decoded with
   Silica's typed `decode` into a sum of tagged tuples, which Silica allows (one sum per actor).
-- **AD-1, address arguments** (an assumption, open to change; requirement 3 gives no syntax): `?a0=x&a1=y`; the values in
-  order are the arguments, keys are labels only, values are percent-decoded. This is what the test network writes.
-  `core/vw_address.silica` has the rules.
-- **AD-2, the module of published names** (an assumption, open to change): an address's name is called as the function
-  of the module `viewer` on the bridge, as the test network publishes its names (`Requests.swift`).
-- **AD-3, the advertised address** (an assumption, open to change): when it dials, the viewer advertises
-  `127.0.0.1:1`; every TEMPUS peer must advertise one (BEES OQ-15), and in phase 1 the viewer listens nowhere.
+- **Owner rulings of 2026-12-03** (were assumptions AD-1 to AD-3): address arguments are `?a0=x&a1=y`, the values in
+  order, keys labels only, percent-decoded (requirement 3.8, `core/vw_address.silica`); a name is the function of module
+  `viewer` (5.12, `Requests.swift`); the viewer advertises `127.0.0.1:1` until it listens (5.13). Also ruled: the mark
+  query is `viewer:tempus_mark/1`, never held (5.11); 10 requests per second and 2 in flight per network, with back-off
+  after a failure (5.9; lower than the owner's 10,000 per second because a bridge scores every refusal and locks a key out
+  above its limit); the window layout (13.1.1) and settings (13.1.6). The test network's `bees-test` network and its
+  Keychain key stay in the owner's app state for browsing by hand; the name and bundle id stay placeholders.
 - **`main` is region depth 0**: 32 regions nested inside it is the limit (vocabulary 2.8, as the generator counts).
 - **A whole image is carried in its item as `data`** (`host-interface/v1.md` 12); images in parts are milestone 4.
 - **Test drivers must not read events from stdin**: the Silica runtime reads stdin too, and the two readers took bytes

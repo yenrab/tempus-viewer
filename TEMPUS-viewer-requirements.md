@@ -56,6 +56,13 @@ and bundle identifier are placeholders (13.1.7). The first build with release `4
 (`depth`, the node's term_depth_max) to BEES's node record; the test network's two role files now pass 6, as BEES's own
 do. Then everything built and every check passed (OI-20).
 
+Revision 2026-12-03 (owner rulings during phase 1): address arguments are positional `?a0=..&a1=..` (requirement 3.8);
+a published name is a function of the module `viewer` (5.12); the viewer advertises `127.0.0.1:1` until it listens
+(5.13); the mark query is the published name `tempus_mark` and its answers are never held (5.11, OI-3); request pacing
+(5.9 and section 11, value lowered from the owner's 10,000 per second for the reason given in 5.9); the window layout
+(13.1.1, OI-7) and where settings live (13.1.6, OI-7). Builds are signed with a self-signed development identity
+(`tools/make_signing_cert.sh`) so Keychain access lasts across rebuilds; a shipped viewer needs a Developer ID (OI-12).
+
 Wording: "must" is a requirement. "Should" is a strong preference that may be dropped with a reason. "The viewer" is
 the new native application, not a web browser.
 
@@ -161,6 +168,8 @@ the new native application, not a web browser.
    bookmarked.
 6. An address names only the first request of a render. Later requests come from commands and need no text form.
 7. The default port is 481, used when an address names none. It is a configuration value (section 11), not a constant.
+8. Arguments are written `?a0=x&a1=y` (ruled 2026-12-03): the values in the order they appear are the arguments, the keys
+   are labels only, and each value is percent-decoded. No arguments means no `?`.
 
 ## 4. Networks, keys and passes
 
@@ -215,7 +224,15 @@ the new native application, not a web browser.
    by returning display commands.
 8. One request per connection (OI-5, ruled 2026-11-30: no connection reuse for now). The viewer must work with a new
    connection, handshake and admission for every request.
-9. The viewer must slow down by itself when it is refused, and must not exceed the limits in section 11.
+9. The viewer must slow down by itself when it is refused, and must not exceed the limits in section 11 (ruled
+   2026-12-03). All tabs on one network share one pace (12.4): at most the configured requests per second and requests
+   in flight per network. A BEES bridge refuses by closing the connection with no reply, so a refusal looks like any
+   other failure, and every refusal or failure raises the key's score at the bridge; above the bridge's score limit the
+   key is refused until its pass expires. So the viewer backs off after every failed request on that network (1 s, then
+   doubling to 60 s; a success resets it), and it stays under the bridge's bounds rather than finding them by being
+   refused. The owner asked for 10,000 requests per second, or lower if that raised issues; it does (the test network's
+   bridge allows 2 requests in flight per key and a score limit of 5, and a trial bridge of BEES's allows 20 per hour),
+   so the starting values are 10 per second and 2 in flight. A network's real bounds are not in the network file yet.
 10. Request arguments are one list of byte strings (ruled 2026-11-24, OI-17), which is what a TRUST export's single
     element type allows (`args string`). The Swift `callFrame` takes whole numbers only (`args: [Int64]`) and must be
     updated, in `project-bees`, to carry byte strings. The Silica client's frame builder and the bridge's reading of
@@ -227,7 +244,13 @@ the new native application, not a web browser.
     TRUST node. The query needs no BEES change (ruled 2026-12-01): it is an ordinary `call` of a published name that
     the bridge routes to the deciding TRUST node, as the test network does (`mark`, one argument, the name; the answer
     the atom `look_only` or `does_something`; an unknown name fails). The name and form every network must publish are
-    this project's to write down, beside the vocabulary.
+    this project's to write down, beside the vocabulary. Ruled 2026-12-03: every network publishes it as `tempus_mark`
+    (module `viewer`, requirement 5.12), one argument, the name; and the viewer never holds an answer: each outside
+    link asks again.
+12. An address's name is called as the function of the same name in the module `viewer` on the bridge (ruled
+    2026-12-03). Every network publishes its names there.
+13. When it dials, the viewer advertises `127.0.0.1:1` until it listens for messages (section 18), and then the
+    listener's address (ruled 2026-12-03). Every TEMPUS peer must advertise one (BEES OQ-15).
 
 ## 6. Replies and the command vocabulary
 
@@ -357,9 +380,11 @@ Every limit in this table must be a configuration value, not a constant in the c
 | Messages accepted per sender per minute | 10 |
 | Stored messages | 1,000 (oldest dropped) |
 | Listening port | fixed, configurable (no starting value chosen: OI-23) |
+| Requests per second, per network (all tabs) | 10 (requirement 5.9) |
+| Requests in flight, per network (all tabs) | 2 (requirement 5.9) |
+| Back-off after a failed request | 1 s, doubling to 60 s; reset by a success (requirement 5.9) |
 
-The viewer must check these against the configuration at the point of use. There is no limit on the number of tabs for now (ruled 2026-11-24). Section 15 lists limits not yet given values
-(requests per interval). The messaging limits above are node-wide or per-sender limits of the viewer's own; the node-wide
+The viewer must check these against the configuration at the point of use. There is no limit on the number of tabs for now (ruled 2026-11-24). The messaging limits above are node-wide or per-sender limits of the viewer's own; the node-wide
 bounds of the library (messages handled at once, messages per interval) are start values of the library and are also
 configurable.
 
@@ -388,15 +413,18 @@ configurable.
 Version 1 includes, as standard Mac behaviour:
 
 1. An address bar to type or paste a `tempus://` address, with the network name and host beside it, and tabs in the
-   system window tab bar. There is no cap on the number of tabs for now.
+   system window tab bar. There is no cap on the number of tabs for now. Layout (ruled 2026-12-03, OI-7): the address
+   field and network label in the toolbar; the details panel (13.2) a right-hand inspector shown and hidden from the
+   View menu; the sidebar for messages (item 5) comes with section 18.
 2. A network list window to add a network by importing a file, name it, and see key fingerprints and pass expiry.
 3. The menu bar and keyboard shortcuts (new tab, close tab, reload, back, forward, copy).
 4. Find in page: a search of the text of the current screen.
 5. A messages view (section 18.5), reached from the sidebar of the application window or its tab bar, with a badge showing the
    number of unread messages. There are no system notifications.
 6. Settings: per network, receiving messages on or off (off by default), accepted sender types, the listening port, the
-   advertised address, the rate and the stored cap (section 18.6). The settings are in the network list window or the
-   application's settings window; which one is open (OI-7).
+   advertised address, the rate and the stored cap (section 18.6). Ruled 2026-12-03 (OI-7): settings of one network
+   are in the network list window, beside that network; viewer-wide settings (the limits of section 11) are in the
+   standard Settings window (Command-comma).
 
 The menus, shortcut keys, page keys and context menus are in `shell/menus-v1.md` (2026-12-01, suggestions MS-1 to
 MS-7, open to change).
@@ -441,9 +469,9 @@ These were not ruled and must be decided before or during the build.
   network is added, and the bridge refusing by itself. RULED 2026-12-01: not BEES work. BEES has no mark query and
   needs none (rechecked at `origin/main` 1386da9 and `bees_gen` aa58745): the query is an ordinary published name, which
   the test network already serves (its bridge exports `mark` as an alias of `mark_of` on the authority node, checked by
-  `run_all.py`). Still open, in this project: writing down the name and form that every network publishes, and how long
-  the viewer may hold a mark answer. Until then `fetch`, `refresh` and image parts, which must be look-only (requirement
-  5.4), follow the test network's form.
+  `run_all.py`). RULED 2026-12-03: every network publishes the query as `viewer:tempus_mark/1` (a namespaced name, so it
+  cannot clash with a network's own names; the test network's bridge now exports it under that name), and the viewer
+  never holds an answer (requirement 5.11).
 - OI-4. RULED 2026-11-24 (changed the same day): no cap on tabs for now. The earlier cap of 8 is removed. All tabs on one
   network still share one allowance at the bridge (requirement 12.4), and with no cap that shared counting and the
   viewer's own slowing down are the only protection. A cap may be added if the timing trial shows the bridge's
@@ -528,8 +556,8 @@ These were not ruled and must be decided before or during the build.
   and exits with 70, so macOS writes no crash report (the spike's README lists the details).
 - OI-7. RULED in part 2026-11-24: the application shell is in section 13.1. Still open: the exact menus and
   shortcut keys, and the window layout. The tests for the Swift C interface are defined in `host-interface/v1.md`
-  section 10 (2026-12-01). The menus and shortcut keys are written in `shell/menus-v1.md` (2026-12-01); the window layout
-  is still open.
+  section 10 (2026-12-01). The menus and shortcut keys are written in `shell/menus-v1.md` (2026-12-01). RULED
+  2026-12-03: the window layout (requirement 13.1.1) and where settings live (13.1.6).
 - OI-8. SETTLED 2026-11-24: the scheme is `tempus` and is the only link type allowed.
 - OI-9. The total image cap of 5 MB is accepted as a configurable starting value. The size of the part waits for the
   timing trial. The test network shows that the largest

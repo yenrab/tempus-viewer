@@ -5,7 +5,7 @@
     BEES_ROOT=... python3 run_all.py
 
 For every name and page: the decoded value must equal the term of data/out/replies/NAME[.N].etf and the reference bytes
-(without the version byte) must appear verbatim inside the result frame. For every name viewer:mark is called and compared with
+(without the version byte) must appear verbatim inside the result frame. For every name viewer:tempus_mark is called and compared with
 data/out/index.json. image_part is compared with the bytes of data/out/images/*.png. fail, empty, slow and an unexported name
 are checked as stated in the report. Prints a table; exit status 0 only when nothing failed. The BEES Python client reads no
 tuples (its docstring says so), so a reply arrives as "refused ... bad_tag" with the frame in out.body; we read the frame with
@@ -109,9 +109,9 @@ def run_checks():
     record("images", "image_part photo 0+131072 (over the frame ceiling)", v is None, "refused as expected: " + line)
     # ---- marks
     for name, d in sorted(INDEX["names"].items()):
-        v, body, line, _ = fetch("mark", [name])
+        v, body, line, _ = fetch("tempus_mark", [name])
         record("marks", "mark %s" % name, v is not None and str(v) == d["mark"], "expected %s, got %s" % (d["mark"], v))
-    v, body, line, _ = fetch("mark", ["no_such_name"])
+    v, body, line, _ = fetch("tempus_mark", ["no_such_name"])
     record("marks", "mark of an unknown name", v is None, line)
     # ---- fail, unexported, slow
     v1, b1, l1, _ = fetch("fail", [])

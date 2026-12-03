@@ -26,7 +26,7 @@ TRUST_NODES = {
                      ("search_results", 6), ("live", 0), ("clock", 1), ("slow", 0), ("fail", 0), ("empty", 0)]},
     "authority": {"port": 24420, "cert": "p", "fns": [("mark_of", 1), ("restart_node", 1)]},
 }
-BRIDGE_ALIAS = {"mark": ("authority", "mark_of")}          # a bridge export that is another node's function
+BRIDGE_ALIAS = {"tempus_mark": ("authority", "mark_of")}          # a bridge export that is another node's function
 CH = 8192                                                    # hex characters per image chunk literal (4096 bytes)
 SLOW_SPIN = 640000000                                        # busy-loop steps of `slow`; calibrated in the run, see run_all
 PAGED = {"events": "events", "samples": "samples_page"}      # name -> the function that serves its pages 1..20 (arity 1); samples also has the frame, arity 0
@@ -263,7 +263,7 @@ def emit_bridge(out):
             if n == "mark_of":
                 continue
             exports.append((n, a, node, n))
-    exports.append(("mark", 1, "authority", "mark_of"))
+    exports.append(("tempus_mark", 1, "authority", "mark_of"))   # the mark query (requirement 5.11)
     body, trust, spec = [], ["# written by gen_nodes.py: the functions an edge may name on this bridge (stubs: the bridge runs none of them)"], []
     seen = set()
     for n, a, node, r in exports:
