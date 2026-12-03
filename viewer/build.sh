@@ -63,6 +63,13 @@ rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp "$bin/TempusViewer" "$app/Contents/MacOS/TempusViewer"
 cp "$here/app/Info.plist" "$app/Contents/Info.plist"
-# Ad hoc signature for now (requirement 13.1.7: placeholders; a development identity comes with the Keychain work, OI-12).
-codesign --force --sign - "$app" > /dev/null 2>&1 || echo "warning: could not sign the bundle"
+# Signed with the self-signed development identity when it exists (tools/make_signing_cert.sh), so every build has the
+# same designated requirement and the Keychain's "Always Allow" lasts across rebuilds; ad hoc otherwise (13.1.7, OI-12).
+identity="${VIEWER_SIGN_IDENTITY:-TEMPUS Viewer Development}"
+if security find-certificate -c "$identity" > /dev/null 2>&1; then
+    codesign --force --sign "$identity" "$app" || { echo "error: could not sign the bundle with \"$identity\""; exit 1; }
+else
+    echo "note: no \"$identity\" identity (tools/make_signing_cert.sh makes one); signing ad hoc"
+    codesign --force --sign - "$app" > /dev/null 2>&1 || echo "warning: could not sign the bundle"
+fi
 echo "built $app"

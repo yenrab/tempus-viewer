@@ -12,6 +12,7 @@ C layer and ETF messages of `../host-interface/v1.md`.
 
 ## Building and running
 
+    tools/make_signing_cert.sh # once per machine: the development signing identity (see Decisions)
     viewer/build.sh            # the core, the host and build/TEMPUS Viewer.app
     viewer/build.sh core       # the core and the C layer only (build/libviewer_core.a)
     viewer/test/test_core.py   # after build.sh core
@@ -71,8 +72,11 @@ environment. Development hooks (`app/Sources/TempusViewer/DevHooks.swift`): `VIE
 - **The reply to `applicationShouldTerminate` goes through the run loop**, not the main queue, or a quit started from a
   main-queue block deadlocks.
 - **Keys are kept in the login (file-based) Keychain**, as generic passwords (service = bundle identifier, account =
-  network id). The data-protection Keychain needs a signed build (OI-12); the bundle is signed ad hoc for now, so a
-  rebuilt app may be asked by macOS for access to an earlier key when milestone 3 first reads it.
+  network id). The data-protection Keychain needs a real signed build (OI-12).
+- **Builds are signed with a self-signed development identity**, "TEMPUS Viewer Development", made once per machine by
+  `../tools/make_signing_cert.sh` (decided 2026-12-03). Every build then has the same designated requirement, so the
+  Keychain's "Always Allow" lasts across rebuilds. Without the identity, `build.sh` signs ad hoc and macOS asks again
+  after each rebuild. A shipped viewer needs a Developer ID instead.
 - Changes to `../host-interface/v1.md` while building are listed in its section 12.
 - Silica details met while writing the core: `ref`, `bytes` and `region` cannot name parameters (nor `bytes` a record
   field); `\u` escapes are not allowed in strings (write the character); `atom`, `send` and other builtin names cannot name functions; there is no
