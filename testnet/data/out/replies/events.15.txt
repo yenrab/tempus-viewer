@@ -53,6 +53,6 @@
     [<<"749">>, <<"1790012733">>, <<"error">>, <<"n30">>, <<"connection refused">>],
     [<<"750">>, <<"1790012750">>, <<"info">>, <<"n34">>, <<"peer admitted">>]
   ]}},
-  {link_block, #{into => <<"main">>, text => <<"Previous page">>, to => <<"tempus://127.0.0.1:481/events?a0=14">>}},
-  {link_block, #{into => <<"main">>, text => <<"Next page">>, to => <<"tempus://127.0.0.1:481/events?a0=16">>}}
+  {link_block, #{into => <<"main">>, text => <<"Previous page">>, to => <<"tempus://127.0.0.1:24401/events?a0=14">>}},
+  {link_block, #{into => <<"main">>, text => <<"Next page">>, to => <<"tempus://127.0.0.1:24401/events?a0=16">>}}
 ]

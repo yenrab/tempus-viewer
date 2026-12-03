@@ -35,12 +35,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
 
-    /// Files opened by double-click or dropped on the app (network-file NF-2); tempus:// links come with milestone 4.
+    /// Files opened by double-click or dropped on the app (network-file NF-2), and tempus:// links from other
+    /// applications: each goes to the core as `outside_link`, which opens it in a new tab under the outside-link rules
+    /// (requirements 5.3, 5.11). Any other scheme never reaches the app (Info.plist registers only tempus).
     func application(_ application: NSApplication, open urls: [URL]) {
         MainActor.assumeIsolated {
-            for url in urls where url.isFileURL { HostNetworks.shared.importFile(url) }
-            if urls.contains(where: { $0.scheme?.lowercased() == "tempus" }) {
-                Store.shared.notice = "Opening tempus:// links from other applications comes in a later milestone."
+            for url in urls {
+                if url.isFileURL { HostNetworks.shared.importFile(url) }
+                else if url.scheme?.lowercased() == "tempus" { CoreLink.shared.push("outside_link", ["text": .text(url.absoluteString)]) }
             }
         }
     }
@@ -69,6 +71,8 @@ struct TempusViewerApp: App {
             TabWindow()
                 .environmentObject(store)
         }
+        // a tempus:// link from another application goes to the core (AppDelegate), never to a new window by itself
+        .handlesExternalEvents(matching: [])
         .commands { ViewerCommands() }
 
         Window("Networks", id: "networks") {
@@ -82,6 +86,7 @@ struct TempusViewerApp: App {
 struct ViewerCommands: Commands {
     @Environment(\.openWindow) private var openWindow
     @FocusedValue(\.tabId) private var tabId
+    @ObservedObject private var store = Store.shared
 
     var body: some Commands {
         CommandGroup(replacing: .newItem) {
@@ -98,11 +103,28 @@ struct ViewerCommands: Commands {
             Button("Import Network or Pass…") { HostNetworks.shared.chooseFile() }
                 .keyboardShortcut("o")
         }
+        // shell/menus-v1.md: Reload ⌘R (View), Back ⌘[ and Forward ⌘] (History)
+        CommandGroup(before: .toolbar) {
+            Button("Reload Page") { if let t = tabId { store.act("reload", t) } }
+                .keyboardShortcut("r")
+                .disabled(tabId.map { store.tabs[$0]?.rendered != true } ?? true)
+            Divider()
+        }
+        CommandMenu("History") {
+            Button("Back") { if let t = tabId { store.act("back", t) } }
+                .keyboardShortcut("[")
+                .disabled(tabId.map { store.tabs[$0]?.back != true } ?? true)
+            Button("Forward") { if let t = tabId { store.act("forward", t) } }
+                .keyboardShortcut("]")
+                .disabled(tabId.map { store.tabs[$0]?.forward != true } ?? true)
+        }
     }
 }
 
 extension Notification.Name {
     static let focusAddress = Notification.Name("viewer.focusAddress")
+    /// the core asked for a tab (`open_tab`; object: true for a window of its own)
+    static let openTab = Notification.Name("viewer.openTab")
 }
 
 struct TabIdKey: FocusedValueKey { typealias Value = Int64 }
@@ -141,6 +163,14 @@ struct TabWindow: View {
         }
         .frame(minWidth: 480, minHeight: 320)
         .toolbar {
+            ToolbarItemGroup(placement: .navigation) {
+                Button { store.act("back", tab) } label: { Image(systemName: "chevron.left") }
+                    .disabled(!state.back).help("Back").accessibilityLabel("Back")
+                Button { store.act("forward", tab) } label: { Image(systemName: "chevron.right") }
+                    .disabled(!state.forward).help("Forward").accessibilityLabel("Forward")
+                Button { store.act("reload", tab) } label: { Image(systemName: "arrow.clockwise") }
+                    .disabled(!state.rendered).help("Reload").accessibilityLabel("Reload")
+            }
             ToolbarItem(placement: .principal) {
                 TextField("tempus:// address", text: $typed)
                     .textFieldStyle(.roundedBorder)
@@ -180,6 +210,12 @@ struct TabWindow: View {
         .onChange(of: state.address) { _, new in if !addressFocused || typed.isEmpty { typed = new } }
         .onReceive(NotificationCenter.default.publisher(for: .focusAddress)) { n in
             if (n.object as? Int64) == tab { addressFocused = true }
+        }
+        // one window answers the core's open_tab: the one with the lowest tab id still open
+        .onReceive(NotificationCenter.default.publisher(for: .openTab)) { n in
+            guard tab != 0, tab == store.tabs.keys.min() else { return }
+            if (n.object as? Bool) == true { nextOpensWindow = true }
+            openWindow(id: "tab")
         }
         .alert("The viewer has stopped", isPresented: Binding(get: { store.coreEnded != nil }, set: { _ in })) {
             Button("Restart") { AppDelegate.restart() }

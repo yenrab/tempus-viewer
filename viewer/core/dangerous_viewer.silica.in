@@ -41,6 +41,8 @@ fn default_port() -> int64 { 481 }
 
 // ---- commands to the host (host-interface section 6)
 
+fn tick_event() -> string { vw_etf@msg("tick", vw_etf@w_map(0, "")) }
+
 fn cmd_core_ready() -> string { vw_etf@msg("core_ready", vw_etf@w_map(0, "")) }
 
 fn cmd_core_stopping() -> string { vw_etf@msg("core_stopping", vw_etf@w_map(0, "")) }
@@ -83,12 +85,14 @@ fn poller(msg: string, st: $CS$) -> (:no_reply, $CS$) {
     end
 }
 
-// state n 0: no timer armed (just started); 1: the timer loop runs. Every 300 ms it kicks the poller.
+// state n 0: no timer armed (just started); 1: the timer loop runs. Every 300 ms it kicks the poller and gives the tabs a
+// tick (their timed refreshes, vocabulary 5.7): the pump is the one actor that keeps a timer loop alive across restarts.
 fn pump(msg: string, st: $CS$) -> (:no_reply, $CS$) {
     case msg == "tick" of {
         true -> {
             sequence proc[concurrency]
                 _: boolean <- cast_dangerous_registered(:dangerous_poller, "kick" impl ActorMessage {});
+                _: boolean <- cast_registered(:tabs, tick_event() impl ActorMessage {});
                 _: timer_ref <- send_after(300, self(), "tick" impl ActorMessage {})
             produces
                 pure (:no_reply, { n: 1, ts: st.ts, nw: st.nw })
@@ -112,7 +116,7 @@ fn pump(msg: string, st: $CS$) -> (:no_reply, $CS$) {
 fn owner(tag: string) -> string {
     case tag == "start" or tag == "file" or tag == "confirm" or tag == "rename" or tag == "remove_network" or tag == "key_made" or tag == "token_checked" or tag == "saved" or tag == "export_key" of {
         true -> "networks";
-        false -> case tag == "tab_opened" or tag == "tab_closed" or tag == "address" or tag == "resync" or tag == "outcome" of {
+        false -> case tag == "tab_opened" or tag == "tab_closed" or tag == "address" or tag == "resync" or tag == "outcome" or tag == "part" or tag == "follow" or tag == "press" or tag == "submit" or tag == "edited" or tag == "retry" or tag == "back" or tag == "forward" or tag == "reload" or tag == "outside_link" of {
             true -> "tabs";
             false -> case tag == "quit" of { true -> "quit"; false -> "" }
         }

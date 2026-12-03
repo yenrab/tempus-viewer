@@ -1,62 +1,135 @@
-// The tabs actor: every tab's render (requirements 7 and 12, host-interface 6.2, 7.2). An address starts a render: the
-// host is told to show it (`render`), main shows "loading", and the request goes to the host (`request`). Each `outcome`
-// is checked whole (vw_check) and carried out: the regions it changed are sent to the host whole (HI-4).
+// The tabs actor: every tab's render, its history and the requests it waits for (requirements 5, 7, 8, 9 and 12,
+// host-interface 6.2, 7.2, 7.3). Each `outcome` is checked whole (vw_check) and carried out: the regions it changed go to
+// the host whole (HI-4).
+//
+// Where an address comes from decides how it is asked (requirements 5.3, 5.11, 12.3):
+//   the address bar, a link from outside, a link to another network, and Back, Forward and Reload of a page not kept:
+//       the mark query first (`tempus_mark`, its answer never held); only a look-only name is then asked. Text in the
+//       address bar may have been pasted, so it is treated as a link from outside (a decision of this implementation).
+//   a link on the page to the same network, a button, a form: asked at once (the person acted inside the viewer).
+//   fetch, refresh and image parts: automatic, so the mark query first (5.4).
+// A render that came from a button or form with no `into` is an action: Back, Forward and Reload never ask it again but
+// show a note (12.3). A first reply that states `keep`, holds no fetch or refresh, and whose name is look-only is kept
+// for its time (12.1); Back and Forward use it, and so does a first request that fails (shown marked as old, 12.2).
+// Requests per second, in flight and the back-off after a failure are the host's (requirement 5.9, Requests.swift).
 module vw_tabs;
 use vw_etf;
 use vw_send;
 use vw_address;
 use vw_check;
+use vw_term;
 
 export tabs/2;
 export empty_ts/0;
 
+// ---- configuration (requirement 11: the starting values)
+
 fn default_port() -> int64 { 481 }
 fn vocabulary_version() -> int64 { 1 }
+fn mark_name() -> string { "tempus_mark" }
+fn part_size() -> int64 { 131000 }
+fn image_cap() -> int64 { 5000000 }
+fn parts_per_image() -> int64 { 2 }
+fn parts_per_tab() -> int64 { 4 }
+fn kept_max() -> int64 { 64 }
 
-// ---- state
+fn note_action() -> string { "This page was the result of an action, so it is not asked for again." }
+fn note_link_refused() -> string { "This link was not opened. A link from outside the viewer may only open a page that just shows something, and the network does not mark this one that way." }
+fn note_not_look_only() -> string { "This part was not fetched: the network does not mark its request as one that just shows something." }
 
-fn none_tabs() -> $TABS$ {
-    sequence proc[mem(normal)]
-        e: $TABS$ <- empty[$TAB$, mem(normal)]()
-    produces pure e end
+//! setters TS TAB WAIT IMG RF
+
+// ---- the clock (monotonic, ms)
+
+fn clock() -> int64 {
+    sequence proc[concurrency]
+        t: int64 <- monotonic_time()
+    produces pure t / 1000000 end
 }
-fn none_nets() -> $NETVS$ {
-    sequence proc[mem(normal)]
-        e: $NETVS$ <- empty[$NETV$, mem(normal)]()
-    produces pure e end
+
+// ---- lists
+
+fn none_tabs() -> $TABS$ { sequence proc[mem(normal)] e: $TABS$ <- empty[$TAB$, mem(normal)]() produces pure e end }
+fn none_nets() -> $NETVS$ { sequence proc[mem(normal)] e: $NETVS$ <- empty[$NETV$, mem(normal)]() produces pure e end }
+fn none_trgs() -> $TRGS$ { sequence proc[mem(normal)] e: $TRGS$ <- empty[$TRG$, mem(normal)]() produces pure e end }
+fn none_waits() -> $WAITS$ { sequence proc[mem(normal)] e: $WAITS$ <- empty[$WAIT$, mem(normal)]() produces pure e end }
+fn none_imgs() -> $IMGS$ { sequence proc[mem(normal)] e: $IMGS$ <- empty[$IMG$, mem(normal)]() produces pure e end }
+fn none_rfs() -> $RFS$ { sequence proc[mem(normal)] e: $RFS$ <- empty[$RF$, mem(normal)]() produces pure e end }
+fn none_fills() -> $FILLS$ { sequence proc[mem(normal)] e: $FILLS$ <- empty[$FILL$, mem(normal)]() produces pure e end }
+fn none_hes() -> $HES$ { sequence proc[mem(normal)] e: $HES$ <- empty[$HE$, mem(normal)]() produces pure e end }
+fn none_kept() -> $KEPTS$ { sequence proc[mem(normal)] e: $KEPTS$ <- empty[$KEPT$, mem(normal)]() produces pure e end }
+fn none_outs() -> $OUTLS$ { sequence proc[mem(normal)] e: $OUTLS$ <- empty[$OUTL$, mem(normal)]() produces pure e end }
+
+fn cons_tab(x: $TAB$, l: $TABS$) -> $TABS$ { sequence proc[mem(normal)] r: $TABS$ <- prepend[$TAB$, mem(normal)](x, l) produces pure r end }
+fn cons_trg(x: $TRG$, l: $TRGS$) -> $TRGS$ { sequence proc[mem(normal)] r: $TRGS$ <- prepend[$TRG$, mem(normal)](x, l) produces pure r end }
+fn cons_wait(x: $WAIT$, l: $WAITS$) -> $WAITS$ { sequence proc[mem(normal)] r: $WAITS$ <- prepend[$WAIT$, mem(normal)](x, l) produces pure r end }
+fn cons_img(x: $IMG$, l: $IMGS$) -> $IMGS$ { sequence proc[mem(normal)] r: $IMGS$ <- prepend[$IMG$, mem(normal)](x, l) produces pure r end }
+fn cons_rf(x: $RF$, l: $RFS$) -> $RFS$ { sequence proc[mem(normal)] r: $RFS$ <- prepend[$RF$, mem(normal)](x, l) produces pure r end }
+fn cons_fill(x: $FILL$, l: $FILLS$) -> $FILLS$ { sequence proc[mem(normal)] r: $FILLS$ <- prepend[$FILL$, mem(normal)](x, l) produces pure r end }
+fn cons_he(x: $HE$, l: $HES$) -> $HES$ { sequence proc[mem(normal)] r: $HES$ <- prepend[$HE$, mem(normal)](x, l) produces pure r end }
+fn cons_kept(x: $KEPT$, l: $KEPTS$) -> $KEPTS$ { sequence proc[mem(normal)] r: $KEPTS$ <- prepend[$KEPT$, mem(normal)](x, l) produces pure r end }
+fn cons_out(x: $OUTL$, l: $OUTLS$) -> $OUTLS$ { sequence proc[mem(normal)] r: $OUTLS$ <- prepend[$OUTL$, mem(normal)](x, l) produces pure r end }
+fn cons_ref(x: $IREF$, l: $IREFS$) -> $IREFS$ { sequence proc[mem(normal)] r: $IREFS$ <- prepend[$IREF$, mem(normal)](x, l) produces pure r end }
+
+fn has_s(l: List[string, mem(normal)], key: string) -> boolean {
+    case l of {
+        []: List[string, mem(normal)] -> false;
+        [h: string, rest: List[string, mem(normal)]] -> case h == key of { true -> true; false -> has_s(rest, key) }
+    }
 }
-fn none_trgs() -> $TRGS$ {
-    sequence proc[mem(normal)]
-        e: $TRGS$ <- empty[$TRG$, mem(normal)]()
-    produces pure e end
+
+fn has_i(l: List[int64, mem(normal)], key: int64) -> boolean {
+    case l of {
+        []: List[int64, mem(normal)] -> false;
+        [h: int64, rest: List[int64, mem(normal)]] -> case h == key of { true -> true; false -> has_i(rest, key) }
+    }
 }
-fn none_waits() -> $WAITS$ {
-    sequence proc[mem(normal)]
-        e: $WAITS$ <- empty[$WAIT$, mem(normal)]()
-    produces pure e end
+
+fn app_s(a: List[string, mem(normal)], b: List[string, mem(normal)]) -> List[string, mem(normal)] {
+    case a of {
+        []: List[string, mem(normal)] -> b;
+        [h: string, t: List[string, mem(normal)]] -> vw_etf@cons_s(h, app_s(t, b))
+    }
 }
-fn empty_ts() -> $TS$ { { list: none_tabs(), nets: none_nets(), rq: 1 } }
+
+// a form's arguments (vocabulary 5.5): each field's name and value, in the order of the form
+fn pairs(names: List[string, mem(normal)], values: List[string, mem(normal)]) -> List[string, mem(normal)] {
+    case names of {
+        []: List[string, mem(normal)] -> names;
+        [n: string, nt: List[string, mem(normal)]] -> case values of {
+            []: List[string, mem(normal)] -> vw_etf@cons_s(n, vw_etf@cons_s("", pairs(nt, values)));
+            [v: string, vt: List[string, mem(normal)]] -> vw_etf@cons_s(n, vw_etf@cons_s(v, pairs(nt, vt)))
+        }
+    }
+}
+
+fn nth_s(l: List[string, mem(normal)], k: int64) -> string {
+    case l of {
+        []: List[string, mem(normal)] -> "";
+        [h: string, t: List[string, mem(normal)]] -> case k <= 0 of { true -> h; false -> nth_s(t, k - 1) }
+    }
+}
+
+fn digits_of(s: string, i: int64, n: int64, acc: int64) -> int64 {
+    case i >= n of {
+        true -> acc;
+        false -> {
+            b: int64 <- vw_etf@at(s, i);
+            case b >= 48 and b <= 57 of { true -> digits_of(s, i + 1, n, acc * 10 + b - 48); false -> acc }
+        }
+    }
+}
+fn to_int(s: string) -> int64 { digits_of(s, 0, length_bytes(s), 0) }
+
+// ---- the state
+
+fn empty_ts() -> $TS$ { { list: none_tabs(), nets: none_nets(), rq: 1, kept: none_kept(), outs: none_outs(), ref: 1, now: 0 } }
 
 fn with_ts(st: $CS$, ts: $TS$) -> $CS$ { { n: st.n, ts: ts, nw: st.nw } }
 
-fn cons_tab(x: $TAB$, l: $TABS$) -> $TABS$ {
-    sequence proc[mem(normal)]
-        r: $TABS$ <- prepend[$TAB$, mem(normal)](x, l)
-    produces pure r end
-}
-fn cons_trg(x: $TRG$, l: $TRGS$) -> $TRGS$ {
-    sequence proc[mem(normal)]
-        r: $TRGS$ <- prepend[$TRG$, mem(normal)](x, l)
-    produces pure r end
-}
-fn cons_wait(x: $WAIT$, l: $WAITS$) -> $WAITS$ {
-    sequence proc[mem(normal)]
-        r: $WAITS$ <- prepend[$WAIT$, mem(normal)](x, l)
-    produces pure r end
-}
-
 fn blank(tab: int64, window: int64) -> $TAB$ {
-    { tab: tab, window: window, address: "", net: "", host: "", port: 0, title: "", regions: none_trgs(), refs: vw_check@none_refs(), next: 1, autos: 0, waits: none_waits() }
+    { tab: tab, window: window, address: "", net: "", host: "", port: 0, title: "", regions: none_trgs(), refs: vw_check@none_refs(), next: 1, autos: 0, waits: none_waits(),
+      imgs: none_imgs(), imgtotal: 0, rfs: none_rfs(), fills: none_fills(), edited: vw_etf@none_i(), back: none_hes(), fwd: none_hes(), action: false }
 }
 
 fn find_tab(l: $TABS$, tab: int64) -> $TAB$ {
@@ -80,6 +153,15 @@ fn drop_tab(l: $TABS$, tab: int64) -> $TABS$ {
     }
 }
 
+fn tx_of(ts: $TS$, x: $TAB$) -> $TX$ { { ts: ts, x: x } }
+fn tx_x(t: $TX$, x: $TAB$) -> $TX$ { { ts: t.ts, x: x } }
+fn tx_ts(t: $TX$, ts: $TS$) -> $TX$ { { ts: ts, x: t.x } }
+fn done(t: $TX$) -> $TS$ { ts_list(t.ts, put_tab(t.ts.list, t.x)) }
+
+// ---- waits
+
+fn no_wait() -> $WAIT$ { { rq: 0, kind: "", then: "", region: "", req: vw_check@none_req(), n: 0, m: 0, data: "" } }
+
 // the tab waiting for request rq (tab 0 when none)
 fn waiting_tab(l: $TABS$, rq: int64) -> $TAB$ {
     case l of {
@@ -90,7 +172,7 @@ fn waiting_tab(l: $TABS$, rq: int64) -> $TAB$ {
 
 fn find_wait(l: $WAITS$, rq: int64) -> $WAIT$ {
     case l of {
-        []: $WAITS$ -> { rq: 0, region: "", first: false };
+        []: $WAITS$ -> no_wait();
         [h: $WAIT$, t: $WAITS$] -> case h.rq == rq of { true -> h; false -> find_wait(t, rq) }
     }
 }
@@ -102,29 +184,64 @@ fn drop_wait(l: $WAITS$, rq: int64) -> $WAITS$ {
     }
 }
 
-fn with_waits(x: $TAB$, w: $WAITS$) -> $TAB$ {
-    { tab: x.tab, window: x.window, address: x.address, net: x.net, host: x.host, port: x.port, title: x.title, regions: x.regions, refs: x.refs, next: x.next, autos: x.autos, waits: w }
+fn cancel_all(l: $WAITS$) -> boolean {
+    case l of {
+        []: $WAITS$ -> true;
+        [h: $WAIT$, t: $WAITS$] -> { _: boolean <- cmd_cancel(h.rq); cancel_all(t) }
+    }
 }
 
-fn with_regions(x: $TAB$, r: $TRGS$) -> $TAB$ {
-    { tab: x.tab, window: x.window, address: x.address, net: x.net, host: x.host, port: x.port, title: x.title, regions: r, refs: x.refs, next: x.next, autos: x.autos, waits: x.waits }
+// the waits for regions inside `anc` (and `anc` itself) are cancelled: a reply for them would land nowhere
+fn cancel_under(old: $TRGS$, l: $WAITS$, anc: string) -> $WAITS$ {
+    case l of {
+        []: $WAITS$ -> l;
+        [h: $WAIT$, t: $WAITS$] -> {
+            rest: $WAITS$ <- cancel_under(old, t, anc);
+            case h.kind != "first" and h.then != "keep" and h.then != "first" and h.region != "" and under(old, h.region, anc, 0) of {
+                true -> { _: boolean <- cmd_cancel(h.rq); rest };
+                false -> cons_wait(h, rest)
+            }
+        }
+    }
+}
+
+// sends a request and waits for it
+fn ask(t: $TX$, w: $WAIT$, name: string, args: List[string, mem(normal)]) -> $TX$ {
+    rq: int64 <- t.ts.rq;
+    _: boolean <- cmd_request(rq, t.x, name, args);
+    { ts: ts_rq(t.ts, rq + 1), x: tab_waits(t.x, cons_wait(wait_rq(w, rq), t.x.waits)) }
+}
+
+// the mark query for `req`, followed by `then` on a look-only answer (requirement 5.11)
+fn ask_mark(t: $TX$, then: string, rgn: string, req: $REQ$, data: string, n: int64) -> $TX$ {
+    ask(t, { rq: 0, kind: "mark", then: then, region: rgn, req: req, n: n, m: 0, data: data }, mark_name(), vw_etf@cons_s(req.name, vw_etf@none_s()))
+}
+
+fn ask_first(t: $TX$, req: $REQ$) -> $TX$ { ask(t, { rq: 0, kind: "first", then: "", region: "main", req: req, n: 0, m: 0, data: "" }, req.name, req.args) }
+fn ask_tied(t: $TX$, rgn: string, req: $REQ$) -> $TX$ { ask(t, { rq: 0, kind: "tied", then: "", region: rgn, req: req, n: 0, m: 0, data: "" }, req.name, req.args) }
+
+fn look_only(good: boolean, body: string) -> boolean {
+    good and length_bytes(body) > 2 and vw_etf@at(body, 0) == 131 and vw_term@is_atom(body, 1) and vw_term@atm(body, 1) == "look_only"
 }
 
 // ---- the networks as the tabs know them
 
-fn hosts_have(l: List[string, mem(normal)], key: string) -> boolean {
-    case l of {
-        []: List[string, mem(normal)] -> false;
-        [h: string, rest: List[string, mem(normal)]] -> case h == key of { true -> true; false -> hosts_have(rest, key) }
-    }
-}
-
 fn network_of(nets: $NETVS$, key: string) -> $NETV$ {
     case nets of {
         []: $NETVS$ -> { id: "", name: "", hosts: vw_etf@none_s(), ready: false };
-        [h: $NETV$, rest: $NETVS$] -> case hosts_have(h.hosts, key) of { true -> h; false -> network_of(rest, key) }
+        [h: $NETV$, rest: $NETVS$] -> case has_s(h.hosts, key) of { true -> h; false -> network_of(rest, key) }
     }
 }
+
+fn network_by_id(nets: $NETVS$, id: string) -> $NETV$ {
+    case nets of {
+        []: $NETVS$ -> { id: "", name: "", hosts: vw_etf@none_s(), ready: false };
+        [h: $NETV$, rest: $NETVS$] -> case h.id == id of { true -> h; false -> network_by_id(rest, id) }
+    }
+}
+
+fn host_key(a: $ADDR$) -> string { concat(concat(a.host, ":"), vw_etf@num(a.port)) }
+fn host_shown(host: string, port: int64) -> string { case port == default_port() of { true -> host; false -> concat(concat(host, ":"), vw_etf@num(port)) } }
 
 // ---- regions of a render
 
@@ -149,6 +266,13 @@ fn under(l: $TRGS$, name: string, anc: string, k: int64) -> boolean {
     }
 }
 
+fn under_any(l: $TRGS$, name: string, ancs: List[string, mem(normal)], strict: boolean) -> boolean {
+    case ancs of {
+        []: List[string, mem(normal)] -> false;
+        [a: string, t: List[string, mem(normal)]] -> case under(l, name, a, 0) and not (strict and name == a) of { true -> true; false -> under_any(l, name, t, strict) }
+    }
+}
+
 // the regions without those inside `name` (and without `name` itself unless keep)
 fn trg_cut(all: $TRGS$, l: $TRGS$, name: string, keep: boolean) -> $TRGS$ {
     case l of {
@@ -165,8 +289,18 @@ fn set_items(l: $TRGS$, name: string, items: List[string, mem(normal)]) -> $TRGS
     case r.name == "" of { true -> l; false -> trg_put(l, { name: r.name, parent: r.parent, depth: r.depth, items: items }) }
 }
 
-fn add_item(l: $TRGS$, name: string, item: string) -> $TRGS$ {
-    set_items(l, name, vw_etf@cons_s(item, trg_find(l, name).items))
+fn only(item: string) -> List[string, mem(normal)] { vw_etf@cons_s(item, vw_etf@none_s()) }
+
+// the region emptied of everything inside it and showing one item
+fn show_only(l: $TRGS$, name: string, item: string) -> $TRGS$ { set_items(trg_cut(l, l, name, true), name, only(item)) }
+
+fn add_item(l: $TRGS$, name: string, item: string) -> $TRGS$ { set_items(l, name, vw_etf@cons_s(item, trg_find(l, name).items)) }
+
+fn swap_in(l: List[string, mem(normal)], old: string, new: string) -> List[string, mem(normal)] {
+    case l of {
+        []: List[string, mem(normal)] -> l;
+        [h: string, t: List[string, mem(normal)]] -> case h == old of { true -> vw_etf@cons_s(new, t); false -> vw_etf@cons_s(h, swap_in(t, old, new)) }
+    }
 }
 
 fn without(l: List[string, mem(normal)], x: string) -> List[string, mem(normal)] {
@@ -190,6 +324,7 @@ fn loading() -> string { item0("loading") }
 fn failed_item(retry: boolean) -> string { vw_etf@w_tuple2(vw_etf@w_atom("failed"), vw_etf@w_map(1, vw_etf@w_pair("retry", vw_etf@w_bool(retry)))) }
 fn note(text: string) -> string { vw_etf@w_tuple2(vw_etf@w_atom("note"), vw_etf@w_map(1, vw_etf@w_pair("text", vw_etf@w_bin(text)))) }
 fn region_item(name: string) -> string { vw_etf@w_tuple2(vw_etf@w_atom("region"), vw_etf@w_map(1, vw_etf@w_pair("name", vw_etf@w_bin(name)))) }
+fn image_shown(g: $IMG$, state: string) -> string { vw_check@image_item(g.alt, g.w, g.h, g.item, state, "") }
 
 // ---- commands
 
@@ -197,9 +332,9 @@ fn cmd_notice(tab: int64, text: string) -> boolean {
     vw_send@post(vw_etf@msg("notice", vw_etf@w_map(2, concat(vw_etf@w_pair("tab", vw_etf@w_int(tab)), vw_etf@w_pair("text", vw_etf@w_bin(text))))))
 }
 
-fn cmd_render(x: $TAB$, network_name: string, host: string) -> boolean {
+fn cmd_render(x: $TAB$, network_name: string, old: boolean) -> boolean {
     sequence proc[mem(normal), transport]
-        b: string <- encode((:etf), (:render, { address: x.address, host: host, language: "", network_name: network_name, old: false, tab: x.tab, title: "" }))
+        b: string <- encode((:etf), (:render, { address: x.address, host: host_shown(x.host, x.port), language: "", network_name: network_name, old: old, tab: x.tab, title: "" }))
     produces pure vw_send@post(b) end
 }
 
@@ -209,9 +344,41 @@ fn cmd_title(tab: int64, text: string) -> boolean {
     produces pure vw_send@post(b) end
 }
 
+fn cmd_history(x: $TAB$) -> boolean {
+    back: boolean <- case x.back of { []: $HES$ -> false; [h: $HE$, t: $HES$] -> true };
+    fwd: boolean <- case x.fwd of { []: $HES$ -> false; [h: $HE$, t: $HES$] -> true };
+    sequence proc[mem(normal), transport]
+        b: string <- encode((:etf), (:history, { back: back, forward: fwd, tab: x.tab }))
+    produces pure vw_send@post(b) end
+}
+
 fn cmd_request(rq: int64, x: $TAB$, name: string, args: List[string, mem(normal)]) -> boolean {
     sequence proc[mem(normal), transport]
         b: string <- encode((:etf), (:request, { args: args, host: x.host, name: name, network: x.net, port: x.port, req: rq }))
+    produces pure vw_send@post(b) end
+}
+
+fn cmd_part(rq: int64, x: $TAB$, name: string, args: List[string, mem(normal)], image: int64, offset: int64) -> boolean {
+    sequence proc[mem(normal), transport]
+        b: string <- encode((:etf), (:part, { args: args, host: x.host, image: image, name: name, network: x.net, offset: offset, port: x.port, req: rq, tab: x.tab }))
+    produces pure vw_send@post(b) end
+}
+
+fn cmd_drop_image(tab: int64, image: int64) -> boolean {
+    sequence proc[mem(normal), transport]
+        b: string <- encode((:etf), (:drop_image, { image: image, tab: tab }))
+    produces pure vw_send@post(b) end
+}
+
+fn cmd_cancel(rq: int64) -> boolean {
+    sequence proc[mem(normal), transport]
+        b: string <- encode((:etf), (:cancel, { req: rq }))
+    produces pure vw_send@post(b) end
+}
+
+fn cmd_open_tab(rf: int64) -> boolean {
+    sequence proc[mem(normal), transport]
+        b: string <- encode((:etf), (:open_tab, { ref: rf, window: 0 }))
     produces pure vw_send@post(b) end
 }
 
@@ -238,6 +405,15 @@ fn post_regions(tab: int64, l: $TRGS$, names: List[string, mem(normal)]) -> bool
     }
 }
 
+fn post_one(x: $TAB$, name: string) -> boolean { post_regions(x.tab, x.regions, only(name)) }
+
+fn post_all(tab: int64, l: $TRGS$) -> boolean {
+    case l of {
+        []: $TRGS$ -> true;
+        [h: $TRG$, t: $TRGS$] -> { _: boolean <- cmd_region(tab, h); post_all(tab, t) }
+    }
+}
+
 // ---- events
 
 fn tabs_event(msg: string) -> (:ok, $TABS_EV$) | (:rejected, atom) {
@@ -247,89 +423,421 @@ fn tabs_event(msg: string) -> (:ok, $TABS_EV$) | (:rejected, atom) {
 }
 
 fn tabs(msg: string, st: $CS$) -> (:no_reply, $CS$) {
-    ts: $TS$ <- st.ts;
+    ts: $TS$ <- ts_now(st.ts, clock());
     case tabs_event(msg) of {
-        (:ok, (:tab_opened, o: { ref: int64, tab: int64, window: int64 })) ->
-            (:no_reply, with_ts(st, { list: put_tab(ts.list, blank(o.tab, o.window)), nets: ts.nets, rq: ts.rq }));
-        (:ok, (:tab_closed, c: { tab: int64 })) ->
-            (:no_reply, with_ts(st, { list: drop_tab(ts.list, c.tab), nets: ts.nets, rq: ts.rq }));
-        (:ok, (:address, a: { tab: int64, text: string })) -> (:no_reply, with_ts(st, go_to(ts, a.tab, a.text)));
+        (:ok, (:tab_opened, o: { ref: int64, tab: int64, window: int64 })) -> (:no_reply, with_ts(st, opened(ts, o.tab, o.window, o.ref)));
+        (:ok, (:tab_closed, c: { tab: int64 })) -> (:no_reply, with_ts(st, closed(ts, c.tab)));
+        (:ok, (:address, a: { tab: int64, text: string })) -> (:no_reply, with_ts(st, go_to(ts, a.tab, a.text, true)));
         (:ok, (:outcome, o: { body: string, req: int64, result: :ok | :failed })) -> (:no_reply, with_ts(st, outcome(ts, o.req, o.result == :ok, o.body)));
-        (:ok, (:nets, v: { list: $NETVS$ })) -> (:no_reply, with_ts(st, { list: ts.list, nets: v.list, rq: ts.rq }));
-        (:ok, (:resync, r: {})) -> (:no_reply, st);
+        (:ok, (:part, p: { length: int64, req: int64, result: :ok | :failed })) -> (:no_reply, with_ts(st, part_done(ts, p.req, p.result == :ok, p.length)));
+        (:ok, (:follow, f: { item: int64, tab: int64 })) -> (:no_reply, with_ts(st, follow(ts, f.tab, f.item)));
+        (:ok, (:press, p: { item: int64, tab: int64 })) -> (:no_reply, with_ts(st, press(ts, p.tab, p.item, vw_etf@none_s(), "button")));
+        (:ok, (:submit, s: { item: int64, tab: int64, values: List[string, mem(normal)] })) -> (:no_reply, with_ts(st, press(ts, s.tab, s.item, s.values, "form")));
+        (:ok, (:edited, e: { item: int64, tab: int64 })) -> (:no_reply, with_ts(st, edited(ts, e.tab, e.item)));
+        (:ok, (:retry, r: { region: string, tab: int64 })) -> (:no_reply, with_ts(st, retry(ts, r.tab, r.region)));
+        (:ok, (:back, b: { tab: int64 })) -> (:no_reply, with_ts(st, go_back(ts, b.tab)));
+        (:ok, (:forward, f: { tab: int64 })) -> (:no_reply, with_ts(st, go_forward(ts, f.tab)));
+        (:ok, (:reload, r: { tab: int64 })) -> (:no_reply, with_ts(st, reload(ts, r.tab)));
+        (:ok, (:outside_link, o: { text: string })) -> (:no_reply, with_ts(st, open_outside(ts, o.text)));
+        (:ok, (:tick, k: {})) -> (:no_reply, with_ts(st, tick(ts)));
+        (:ok, (:nets, v: { list: $NETVS$ })) -> (:no_reply, with_ts(st, ts_nets(ts, v.list)));
+        (:ok, (:resync, r: {})) -> { _: boolean <- resync(ts.list, ts.nets); (:no_reply, with_ts(st, ts)) };
         (:rejected, why: atom) -> (:no_reply, st)
     }
 }
 
-// An address the person typed or a link they followed (requirement 3): a new render in the tab, and its first request.
-fn go_to(ts: $TS$, tab: int64, text: string) -> $TS$ {
+// ---- tabs opening and closing
+
+fn find_out(l: $OUTLS$, rf: int64) -> $OUTL$ {
+    case l of {
+        []: $OUTLS$ -> { ref: 0, text: "" };
+        [h: $OUTL$, t: $OUTLS$] -> case h.ref == rf of { true -> h; false -> find_out(t, rf) }
+    }
+}
+
+fn drop_out(l: $OUTLS$, rf: int64) -> $OUTLS$ {
+    case l of {
+        []: $OUTLS$ -> l;
+        [h: $OUTL$, t: $OUTLS$] -> case h.ref == rf of { true -> t; false -> cons_out(h, drop_out(t, rf)) }
+    }
+}
+
+fn opened(ts: $TS$, tab: int64, window: int64, rf: int64) -> $TS$ {
+    ts1: $TS$ <- ts_list(ts, put_tab(ts.list, blank(tab, window)));
+    o: $OUTL$ <- find_out(ts.outs, rf);
+    case rf != 0 and o.ref == rf of {
+        true -> go_to(ts_outs(ts1, drop_out(ts1.outs, rf)), tab, o.text, false);
+        false -> ts1
+    }
+}
+
+fn closed(ts: $TS$, tab: int64) -> $TS$ {
+    x: $TAB$ <- find_tab(ts.list, tab);
+    _: boolean <- case x.tab == 0 of { true -> true; false -> leave(x) };
+    ts_list(ts, drop_tab(ts.list, tab))
+}
+
+// what leaving a render frees: the host's image bytes, and the requests no one waits for any more
+fn leave(x: $TAB$) -> boolean {
+    _: boolean <- drop_images(x.tab, x.imgs);
+    cancel_all(x.waits)
+}
+
+fn drop_images(tab: int64, l: $IMGS$) -> boolean {
+    case l of {
+        []: $IMGS$ -> true;
+        [h: $IMG$, t: $IMGS$] -> { _: boolean <- cmd_drop_image(tab, h.item); drop_images(tab, t) }
+    }
+}
+
+// a link from outside the viewer, or to another added network (vocabulary 5.6): a new tab, then the address bar's path
+fn open_outside(ts: $TS$, text: string) -> $TS$ {
+    _: boolean <- cmd_open_tab(ts.ref);
+    ts_ref(ts_outs(ts, cons_out({ ref: ts.ref, text: text }, ts.outs)), ts.ref + 1)
+}
+
+// ---- starting a render
+
+// The address bar (and a link from outside, in its new tab): the mark query first, then the page (requirement 5.11).
+fn go_to(ts: $TS$, tab: int64, text: string, push: boolean) -> $TS$ {
+    x: $TAB$ <- find_tab(ts.list, tab);
     a: $ADDR$ <- vw_address@parse(text, default_port());
-    net: $NETV$ <- case a.ok of { true -> network_of(ts.nets, concat(concat(a.host, ":"), vw_etf@num(a.port))); false -> network_of(ts.nets, "") };
-    old: $TAB$ <- find_tab(ts.list, tab);
-    case old.tab == 0 of {
+    case x.tab == 0 of {
         true -> ts;
         false -> case a.ok of {
             false -> { _: boolean <- cmd_notice(tab, a.why); ts };
-            true -> case net.id == "" of {
-                true -> { _: boolean <- cmd_notice(tab, concat(concat("No network you have added has a bridge at ", a.host), ". Add the network with File > Import Network or Pass, then try again.")); ts };
-                false -> case net.ready of {
-                    false -> { _: boolean <- cmd_notice(tab, concat(concat("The network “", net.name), "” has no valid pass. Import a pass for it (File > Import Network or Pass), then try again.")); ts };
-                    true -> start_render(ts, old, a, net)
+            true -> case usable(ts, tab, a) of {
+                false -> ts;
+                true -> start_render(ts, x, a, "outside", push, false)
+            }
+        }
+    }
+}
+
+// whether the address is on an added network with a pass; if not, the notice says what to do
+fn usable(ts: $TS$, tab: int64, a: $ADDR$) -> boolean {
+    net: $NETV$ <- network_of(ts.nets, host_key(a));
+    case net.id == "" of {
+        true -> { _: boolean <- cmd_notice(tab, concat(concat("No network you have added has a bridge at ", host_shown(a.host, a.port)), ". Add the network with File > Import Network or Pass, then try again.")); false };
+        false -> case net.ready of {
+            false -> { _: boolean <- cmd_notice(tab, concat(concat("The network “", net.name), "” has no valid pass. Import a pass for it (File > Import Network or Pass), then try again.")); false };
+            true -> true
+        }
+    }
+}
+
+// A new render in the tab (requirement 7.6). mode "outside" (or "history"): the mark query first; "direct": asked at
+// once. push: the render it replaces goes into Back. action: it came from a button or form (12.3).
+fn start_render(ts: $TS$, x0: $TAB$, a: $ADDR$, mode: string, push: boolean, action: boolean) -> $TS$ {
+    _: boolean <- leave(x0);
+    net: $NETV$ <- network_of(ts.nets, host_key(a));
+    back: $HES$ <- case push and x0.address != "" of { true -> cons_he({ address: x0.address, action: x0.action }, x0.back); false -> x0.back };
+    fwd: $HES$ <- case push of { true -> none_hes(); false -> x0.fwd };
+    req: $REQ$ <- { name: a.name, args: a.args, into: "" };
+    shown: string <- case action of { true -> vw_address@canon({ ok: true, why: "", host: a.host, port: a.port, name: a.name, args: vw_etf@none_s() }); false -> vw_address@canon(a) };
+    main: $TRG$ <- { name: "main", parent: "", depth: 0, items: only(loading()) };
+    x: $TAB$ <- { tab: x0.tab, window: x0.window, address: shown, net: net.id, host: a.host, port: a.port, title: "", regions: cons_trg(main, none_trgs()), refs: vw_check@none_refs(), next: x0.next, autos: 0, waits: none_waits(),
+                  imgs: none_imgs(), imgtotal: 0, rfs: none_rfs(), fills: cons_fill({ region: "main", req: req, kind: case mode == "direct" of { true -> "first"; false -> "outside" } }, none_fills()), edited: vw_etf@none_i(), back: back, fwd: fwd, action: action };
+    _: boolean <- cmd_render(x, net.name, false);
+    _: boolean <- cmd_region(x.tab, main);
+    _: boolean <- cmd_history(x);
+    t: $TX$ <- tx_of(ts, x);
+    done(case mode == "direct" of { true -> ask_first(t, req); false -> ask_mark(t, "first", "main", req, mode, 0) })
+}
+
+// A render from a kept reply (requirement 12.1, 12.2): no request; old marks it as shown because the network failed.
+fn render_kept(ts: $TS$, x0: $TAB$, k: $KEPT$, old: boolean) -> $TS$ {
+    a: $ADDR$ <- vw_address@parse(k.address, default_port());
+    net: $NETV$ <- network_of(ts.nets, host_key(a));
+    main: $TRG$ <- { name: "main", parent: "", depth: 0, items: vw_etf@none_s() };
+    x: $TAB$ <- { tab: x0.tab, window: x0.window, address: k.address, net: net.id, host: a.host, port: a.port, title: "", regions: cons_trg(main, none_trgs()), refs: vw_check@none_refs(), next: x0.next, autos: 0, waits: none_waits(),
+                  imgs: none_imgs(), imgtotal: 0, rfs: none_rfs(), fills: cons_fill({ region: "main", req: { name: a.name, args: a.args, into: "" }, kind: "outside" }, none_fills()), edited: vw_etf@none_i(), back: x0.back, fwd: x0.fwd, action: false };
+    _: boolean <- cmd_render(x, net.name, old);
+    _: boolean <- cmd_history(x);
+    done(carry_out(tx_of(ts, x), { rq: 0, kind: "first", then: "", region: "main", req: vw_check@none_req(), n: 0, m: 0, data: "kept" }, k.body))
+}
+
+// A render of an action that is not asked again (requirement 12.3).
+fn render_action_note(ts: $TS$, x0: $TAB$, address: string) -> $TS$ {
+    _: boolean <- leave(x0);
+    a: $ADDR$ <- vw_address@parse(address, default_port());
+    net: $NETV$ <- network_of(ts.nets, host_key(a));
+    main: $TRG$ <- { name: "main", parent: "", depth: 0, items: only(note(note_action())) };
+    x: $TAB$ <- { tab: x0.tab, window: x0.window, address: address, net: net.id, host: a.host, port: a.port, title: "", regions: cons_trg(main, none_trgs()), refs: vw_check@none_refs(), next: x0.next, autos: 0, waits: none_waits(),
+                  imgs: none_imgs(), imgtotal: 0, rfs: none_rfs(), fills: none_fills(), edited: vw_etf@none_i(), back: x0.back, fwd: x0.fwd, action: true };
+    _: boolean <- cmd_render(x, net.name, false);
+    _: boolean <- cmd_region(x.tab, main);
+    _: boolean <- cmd_history(x);
+    ts_list(ts, put_tab(ts.list, x))
+}
+
+// ---- the person's acts (host-interface 5.2)
+
+fn find_ref(l: $IREFS$, item: int64) -> $IREF$ {
+    case l of {
+        []: $IREFS$ -> { item: 0, kind: "", to: "", req: vw_check@none_req(), region: "", names: vw_etf@none_s() };
+        [h: $IREF$, t: $IREFS$] -> case h.item == item of { true -> h; false -> find_ref(t, item) }
+    }
+}
+
+// A link (vocabulary 5.6): to the same network, a new render in the tab; to another added network, a link from outside;
+// to no added network, the notice of requirement 4.1.
+fn follow(ts: $TS$, tab: int64, item: int64) -> $TS$ {
+    x: $TAB$ <- find_tab(ts.list, tab);
+    r: $IREF$ <- find_ref(x.refs, item);
+    a: $ADDR$ <- vw_address@parse(r.to, default_port());
+    case x.tab == 0 or r.kind != "link" of {
+        true -> ts;
+        false -> case a.ok of {
+            false -> { _: boolean <- cmd_notice(tab, a.why); ts };
+            true -> {
+                net: $NETV$ <- network_of(ts.nets, host_key(a));
+                case net.id != "" and net.id == x.net of {
+                    true -> start_render(ts, x, a, "direct", true, false);
+                    false -> case net.id != "" of {
+                        true -> open_outside(ts, r.to);
+                        false -> { _: boolean <- usable(ts, tab, a); ts }
+                    }
                 }
             }
         }
     }
 }
 
-fn start_render(ts: $TS$, old: $TAB$, a: $ADDR$, net: $NETV$) -> $TS$ {
-    main: $TRG$ <- { name: "main", parent: "", depth: 0, items: vw_etf@cons_s(loading(), vw_etf@none_s()) };
-    x: $TAB$ <- { tab: old.tab, window: old.window, address: vw_address@canon(a), net: net.id, host: a.host, port: a.port, title: "", regions: cons_trg(main, none_trgs()), refs: vw_check@none_refs(), next: 1, autos: 0, waits: cons_wait({ rq: ts.rq, region: "main", first: true }, none_waits()) };
-    host_text: string <- case a.port == 481 of { true -> a.host; false -> concat(concat(a.host, ":"), vw_etf@num(a.port)) };
-    _: boolean <- cmd_render(x, net.name, host_text);
-    _: boolean <- cmd_region(x.tab, main);
-    _: boolean <- cmd_request(ts.rq, x, a.name, a.args);
-    { list: put_tab(ts.list, x), nets: ts.nets, rq: ts.rq + 1 }
+// A button or a form (vocabulary 5.5): with `into`, a reply tied to that region; with none, a new render (an action).
+fn press(ts: $TS$, tab: int64, item: int64, values: List[string, mem(normal)], kind: string) -> $TS$ {
+    x: $TAB$ <- find_tab(ts.list, tab);
+    r: $IREF$ <- find_ref(x.refs, item);
+    case x.tab == 0 or r.kind != kind of {
+        true -> ts;
+        false -> {
+            args: List[string, mem(normal)] <- case kind == "form" of { true -> app_s(r.req.args, pairs(r.names, values)); false -> r.req.args };
+            req: $REQ$ <- { name: r.req.name, args: args, into: "" };
+            case r.req.into == "" of {
+                true -> start_render(ts, x, { ok: true, why: "", host: x.host, port: x.port, name: req.name, args: args }, "direct", true, true);
+                false -> case trg_find(x.regions, r.req.into).name == "" of {
+                    true -> { _: boolean <- cmd_notice(tab, "That part of the page is no longer there."); ts };
+                    false -> done(ask_tied(refill(tx_of(ts, x), r.req.into, req, "tied"), r.req.into, req))
+                }
+            }
+        }
+    }
 }
 
-// The answer to a request (host-interface 7.2): refused, dead and timed out are all `failed` (requirement 5.7).
+// a region about to be filled again: everything inside it goes, it shows loading, and its fill is recorded
+fn refill(t: $TX$, rgn: string, req: $REQ$, kind: string) -> $TX$ {
+    x0: $TAB$ <- t.x;
+    x1: $TAB$ <- prune(x0, x0.regions, only(rgn), vw_etf@none_s());
+    x2: $TAB$ <- tab_regions(x1, show_only(x1.regions, rgn, loading()));
+    x3: $TAB$ <- tab_fills(x2, put_fill(x2.fills, { region: rgn, req: req, kind: kind }));
+    _: boolean <- post_one(x3, rgn);
+    tx_x(t, x3)
+}
+
+fn put_fill(l: $FILLS$, f: $FILL$) -> $FILLS$ {
+    case l of {
+        []: $FILLS$ -> cons_fill(f, l);
+        [h: $FILL$, t: $FILLS$] -> case h.region == f.region of { true -> cons_fill(f, t); false -> cons_fill(h, put_fill(t, f)) }
+    }
+}
+
+fn find_fill(l: $FILLS$, rgn: string) -> $FILL$ {
+    case l of {
+        []: $FILLS$ -> { region: "", req: vw_check@none_req(), kind: "" };
+        [h: $FILL$, t: $FILLS$] -> case h.region == rgn of { true -> h; false -> find_fill(t, rgn) }
+    }
+}
+
+// "Try again" in a failed region (requirement 7.3): what last filled it, asked again.
+fn retry(ts: $TS$, tab: int64, rgn: string) -> $TS$ {
+    x: $TAB$ <- find_tab(ts.list, tab);
+    f: $FILL$ <- find_fill(x.fills, rgn);
+    case x.tab == 0 or f.region == "" or trg_find(x.regions, rgn).name == "" of {
+        true -> ts;
+        false -> {
+            t: $TX$ <- refill(tx_of(ts, x), rgn, f.req, f.kind);
+            done(case f.kind == "first" of {
+                true -> ask_first(t, f.req);
+                false -> case f.kind == "tied" of {
+                    true -> ask_tied(t, rgn, f.req);
+                    false -> case f.kind == "auto" of {
+                        true -> ask_mark(t, "tied", rgn, f.req, "", 0);
+                        false -> ask_mark(t, "first", "main", f.req, "outside", 0)
+                    }
+                }
+            })
+        }
+    }
+}
+
+// the first edit of a form's field since it was drawn: refreshes of the regions around it stop (requirement 9.3)
+fn edited(ts: $TS$, tab: int64, item: int64) -> $TS$ {
+    x: $TAB$ <- find_tab(ts.list, tab);
+    case x.tab == 0 or find_ref(x.refs, item).kind != "form" or has_i(x.edited, item) of {
+        true -> ts;
+        false -> ts_list(ts, put_tab(ts.list, tab_edited(x, vw_etf@cons_i(item, x.edited))))
+    }
+}
+
+// ---- history (requirement 12.3)
+
+fn go_back(ts: $TS$, tab: int64) -> $TS$ {
+    x: $TAB$ <- find_tab(ts.list, tab);
+    case x.back of {
+        []: $HES$ -> ts;
+        [e: $HE$, rest: $HES$] -> show_entry(ts, tab_fwd(tab_back(x, rest), cons_he({ address: x.address, action: x.action }, x.fwd)), e, true)
+    }
+}
+
+fn go_forward(ts: $TS$, tab: int64) -> $TS$ {
+    x: $TAB$ <- find_tab(ts.list, tab);
+    case x.fwd of {
+        []: $HES$ -> ts;
+        [e: $HE$, rest: $HES$] -> show_entry(ts, tab_back(tab_fwd(x, rest), cons_he({ address: x.address, action: x.action }, x.back)), e, true)
+    }
+}
+
+fn reload(ts: $TS$, tab: int64) -> $TS$ {
+    x: $TAB$ <- find_tab(ts.list, tab);
+    case x.tab == 0 or x.address == "" of {
+        true -> ts;
+        false -> show_entry(ts, x, { address: x.address, action: x.action }, false)
+    }
+}
+
+// An entry of the history shown again: an action is never asked again; a kept copy is used when allowed (not for
+// Reload); otherwise the mark query and the page.
+fn show_entry(ts: $TS$, x: $TAB$, e: $HE$, use_kept: boolean) -> $TS$ {
+    a: $ADDR$ <- vw_address@parse(e.address, default_port());
+    k: $KEPT$ <- kept_find(ts.kept, e.address, ts.now);
+    case e.action or not a.ok of {
+        true -> render_action_note(ts, x, e.address);
+        false -> case use_kept and k.address != "" of {
+            true -> { _: boolean <- leave(x); render_kept(ts, x, k, false) };
+            false -> start_render(ts, x, a, "history", false, false)
+        }
+    }
+}
+
+// ---- kept replies (requirement 12.1)
+
+fn kept_find(l: $KEPTS$, address: string, now: int64) -> $KEPT$ {
+    case l of {
+        []: $KEPTS$ -> { address: "", body: "", until: 0 };
+        [h: $KEPT$, t: $KEPTS$] -> case h.address == address and h.until > now of { true -> h; false -> kept_find(t, address, now) }
+    }
+}
+
+fn kept_without(l: $KEPTS$, address: string, now: int64, k: int64) -> $KEPTS$ {
+    case l of {
+        []: $KEPTS$ -> l;
+        [h: $KEPT$, t: $KEPTS$] -> case h.address == address or h.until <= now or k >= kept_max() - 1 of {
+            true -> kept_without(t, address, now, k);
+            false -> cons_kept(h, kept_without(t, address, now, k + 1))
+        }
+    }
+}
+
+fn keep_reply(ts: $TS$, address: string, body: string, seconds: int64) -> $TS$ {
+    ts_kept(ts, cons_kept({ address: address, body: body, until: ts.now + seconds * 1000 }, kept_without(ts.kept, address, ts.now, 0)))
+}
+
+// ---- answers (host-interface 5.3)
+
+// The answer to a request: refused, dead and timed out are all `failed` (requirement 5.7).
 fn outcome(ts: $TS$, rq: int64, good: boolean, body: string) -> $TS$ {
     x0: $TAB$ <- waiting_tab(ts.list, rq);
     w: $WAIT$ <- find_wait(x0.waits, rq);
     case x0.tab == 0 of {
         true -> ts;
         false -> {
-            x: $TAB$ <- with_waits(x0, drop_wait(x0.waits, rq));
-            y: $TAB$ <- case good of {
-                false -> fail_region(x, w.region, failed_item(true));
-                true -> carry_out(x, w, body)
-            };
-            { list: put_tab(ts.list, y), nets: ts.nets, rq: ts.rq }
+            t: $TX$ <- tx_of(ts, tab_waits(x0, drop_wait(x0.waits, rq)));
+            k: $KEPT$ <- kept_find(ts.kept, x0.address, ts.now);
+            // the network could not be reached for the page (its mark query or itself): a kept copy, marked old (12.2)
+            unreached: boolean <- not good and (w.kind == "first" or (w.kind == "mark" and w.then == "first"));
+            case unreached and k.address != "" and not x0.action of {
+                true -> { _: boolean <- leave(t.x); render_kept(ts, t.x, k, true) };
+                false -> case w.kind == "mark" of {
+                    true -> done(marked(t, w, look_only(good, body), good));
+                    false -> case good of {
+                        true -> done(carry_out(t, w, body));
+                        false -> done(fail_region(t, w.region, failed_item(true)))
+                    }
+                }
+            }
         }
     }
 }
 
-fn fail_region(x: $TAB$, rgn: string, item: string) -> $TAB$ {
-    l: $TRGS$ <- set_items(trg_cut(x.regions, x.regions, rgn, true), rgn, vw_etf@cons_s(item, vw_etf@none_s()));
-    _: boolean <- post_regions(x.tab, l, vw_etf@cons_s(rgn, vw_etf@none_s()));
-    with_regions(x, l)
+// The mark query answered (requirement 5.11): what follows a look-only answer, or why it stops.
+fn marked(t: $TX$, w: $WAIT$, look: boolean, good: boolean) -> $TX$ {
+    case w.then == "keep" of {
+        true -> case look of { true -> tx_ts(t, keep_reply(t.ts, w.region, w.data, w.n)); false -> t };
+        false -> case w.then == "image" of {
+            true -> case look of {
+                true -> pump_parts(tx_x(t, tab_imgs(t.x, imgs_ok(t.x.imgs, w.n))));
+                false -> image_failed(t, w.n)
+            };
+            false -> case w.then == "first" of {
+                true -> case look of {
+                    true -> ask_first(t, w.req);
+                    false -> case good of {
+                        false -> fail_region(t, "main", failed_item(true));
+                        true -> fail_region(t, "main", note(case w.data == "history" of { true -> note_action(); false -> note_link_refused() }))
+                    }
+                };
+                false -> case trg_find(t.x.regions, w.region).name == "" of {
+                    true -> t;
+                    false -> case look of {
+                        true -> ask_tied(t, w.region, w.req);
+                        false -> fail_region(t, w.region, case good of { true -> note(note_not_look_only()); false -> failed_item(true) })
+                    }
+                }
+            }
+        }
+    }
 }
 
-fn carry_out(x: $TAB$, w: $WAIT$, body: string) -> $TAB$ {
-    tied: string <- case w.first of { true -> ""; false -> w.region };
-    start: $TRGS$ <- case w.first of {
-        true -> set_items(x.regions, "main", vw_etf@none_s());
-        false -> x.regions
-    };
+fn fail_region(t: $TX$, rgn: string, item: string) -> $TX$ {
+    x0: $TAB$ <- t.x;
+    x1: $TAB$ <- prune(x0, x0.regions, only(rgn), vw_etf@none_s());
+    x2: $TAB$ <- tab_regions(x1, show_only(x1.regions, rgn, item));
+    _: boolean <- post_one(x2, rgn);
+    tx_x(t, x2)
+}
+
+// A reply checked and carried out (requirements 6.1, 7).
+fn carry_out(t: $TX$, w: $WAIT$, body: string) -> $TX$ {
+    x: $TAB$ <- t.x;
+    first: boolean <- w.kind == "first";
+    tied: string <- case first of { true -> ""; false -> w.region };
+    start: $TRGS$ <- case first of { true -> set_items(x.regions, "main", vw_etf@none_s()); false -> x.regions };
     c: $CST$ <- vw_check@check(body, tied, rgs_of(start), x.next, x.autos, vocabulary_version());
     case c.fail != "" of {
-        true -> fail_region(x, w.region, case c.newer of { true -> note("This page needs a newer viewer."); false -> failed_item(true) });
+        true -> fail_region(t, w.region, case c.newer of { true -> note("This page needs a newer viewer."); false -> failed_item(true) });
         false -> {
-            r: { regions: $TRGS$, touched: List[string, mem(normal)], title: string } <- apply(c.ops, start, vw_etf@cons_s(w.region, vw_etf@none_s()), "");
+            r: $AP$ <- apply(c.ops, { regions: start, touched: only(w.region), title: "", emptied: vw_etf@none_s(), cleared: vw_etf@none_s(), keep: 0 });
             _: boolean <- case r.title != "" of { true -> cmd_title(x.tab, r.title); false -> true };
             _: boolean <- post_regions(x.tab, r.regions, vw_etf@rev_s(r.touched));
-            { tab: x.tab, window: x.window, address: x.address, net: x.net, host: x.host, port: x.port, title: case r.title != "" of { true -> r.title; false -> x.title },
-              regions: r.regions, refs: append_refs(c.refs, x.refs), next: c.next, autos: c.autos, waits: x.waits }
+            x1: $TAB$ <- prune(x, start, r.emptied, r.cleared);
+            x2: $TAB$ <- { tab: x1.tab, window: x1.window, address: x1.address, net: x1.net, host: x1.host, port: x1.port, title: case r.title != "" of { true -> r.title; false -> x1.title },
+                           regions: r.regions, refs: append_refs(c.refs, x1.refs), next: c.next, autos: c.autos, waits: x1.waits,
+                           imgs: x1.imgs, imgtotal: x1.imgtotal, rfs: x1.rfs, fills: x1.fills, edited: x1.edited, back: x1.back, fwd: x1.fwd, action: x1.action };
+            t2: $TX$ <- after(tx_x(t, x2), c.ops, c.refs);
+            case first and r.keep > 0 and not x.action and w.data != "kept" and not has_auto(c.ops) of {
+                true -> ask_mark(t2, "keep", x.address, fill_req(x.fills, "main"), body, r.keep);
+                false -> t2
+            }
         }
+    }
+}
+
+fn fill_req(l: $FILLS$, rgn: string) -> $REQ$ { find_fill(l, rgn).req }
+
+fn has_auto(ops: $OPS$) -> boolean {
+    case ops of {
+        []: $OPS$ -> false;
+        [o: $OP$, t: $OPS$] -> case o.op == "fetch" or o.op == "refresh" of { true -> true; false -> has_auto(t) }
     }
 }
 
@@ -340,54 +848,342 @@ fn append_refs(a: $IREFS$, b: $IREFS$) -> $IREFS$ {
     }
 }
 
-fn cons_ref(x: $IREF$, l: $IREFS$) -> $IREFS$ {
-    sequence proc[mem(normal)]
-        r: $IREFS$ <- prepend[$IREF$, mem(normal)](x, l)
-    produces pure r end
-}
-
 fn touch(l: List[string, mem(normal)], name: string) -> List[string, mem(normal)] {
-    case hosts_have(l, name) of { true -> l; false -> vw_etf@cons_s(name, l) }
+    case has_s(l, name) of { true -> l; false -> vw_etf@cons_s(name, l) }
 }
 
-// Carries out the checked steps in order. Returns the regions, the names touched (newest first) and the title.
-fn apply(ops: $OPS$, l: $TRGS$, touched: List[string, mem(normal)], title: string) -> { regions: $TRGS$, touched: List[string, mem(normal)], title: string } {
+// Carries out the checked steps in order.
+fn apply(ops: $OPS$, p: $AP$) -> $AP$ {
     case ops of {
-        []: $OPS$ -> { regions: l, touched: touched, title: title };
-        [o: $OP$, rest: $OPS$] -> {
-            r: { regions: $TRGS$, touched: List[string, mem(normal)], title: string } <- step(o, l, touched, title);
-            apply(rest, r.regions, r.touched, r.title)
-        }
+        []: $OPS$ -> p;
+        [o: $OP$, rest: $OPS$] -> apply(rest, step(o, p))
     }
 }
 
-fn step(o: $OP$, l: $TRGS$, touched: List[string, mem(normal)], title: string) -> { regions: $TRGS$, touched: List[string, mem(normal)], title: string } {
+fn step(o: $OP$, p: $AP$) -> $AP$ {
+    l: $TRGS$ <- p.regions;
     case o.op == "item" of {
-        true -> { regions: add_item(l, o.region, o.data), touched: touch(touched, o.region), title: title };
+        true -> { regions: add_item(l, o.region, o.data), touched: touch(p.touched, o.region), title: p.title, emptied: p.emptied, cleared: p.cleared, keep: p.keep };
         false -> case o.op == "make" of {
             true -> {
                 parent: $TRG$ <- trg_find(l, o.region);
                 l2: $TRGS$ <- add_item(l, o.region, region_item(o.name));
-                { regions: cons_trg({ name: o.name, parent: o.region, depth: parent.depth + 1, items: vw_etf@none_s() }, l2), touched: touch(touch(touched, o.region), o.name), title: title }
+                { regions: cons_trg({ name: o.name, parent: o.region, depth: parent.depth + 1, items: vw_etf@none_s() }, l2), touched: touch(touch(p.touched, o.region), o.name), title: p.title, emptied: p.emptied, cleared: p.cleared, keep: p.keep }
             };
-            false -> case o.op == "empty" or o.op == "clear" of {
-                true -> { regions: set_items(trg_cut(l, l, o.region, true), o.region, vw_etf@none_s()), touched: touch(touched, o.region), title: title };
-                false -> case o.op == "remove" of {
-                    true -> {
-                        r: $TRG$ <- trg_find(l, o.region);
-                        l2: $TRGS$ <- set_items(trg_cut(l, l, o.region, false), r.parent, without(trg_find(l, r.parent).items, region_item(o.region)));
-                        { regions: l2, touched: touch(touch(touched, r.parent), o.region), title: title }
-                    };
-                    false -> case o.op == "title" of {
-                        true -> { regions: l, touched: touched, title: o.data };
-                        false -> case o.op == "fetch" of {
-                            // milestone 4 sends it (after the mark query, requirement 5.11); until then it shows loading
-                            true -> { regions: set_items(trg_cut(l, l, o.region, true), o.region, vw_etf@cons_s(loading(), vw_etf@none_s())), touched: touch(touched, o.region), title: title };
-                            false -> { regions: l, touched: touched, title: title }
+            false -> case o.op == "empty" of {
+                true -> { regions: set_items(trg_cut(l, l, o.region, true), o.region, vw_etf@none_s()), touched: touch(p.touched, o.region), title: p.title, emptied: vw_etf@cons_s(o.region, p.emptied), cleared: p.cleared, keep: p.keep };
+                false -> case o.op == "clear" of {
+                    true -> { regions: set_items(trg_cut(l, l, o.region, true), o.region, vw_etf@none_s()), touched: touch(p.touched, o.region), title: p.title, emptied: p.emptied, cleared: vw_etf@cons_s(o.region, p.cleared), keep: p.keep };
+                    false -> case o.op == "remove" of {
+                        true -> {
+                            r: $TRG$ <- trg_find(l, o.region);
+                            l2: $TRGS$ <- set_items(trg_cut(l, l, o.region, false), r.parent, without(trg_find(l, r.parent).items, region_item(o.region)));
+                            { regions: l2, touched: touch(touch(p.touched, r.parent), o.region), title: p.title, emptied: p.emptied, cleared: vw_etf@cons_s(o.region, p.cleared), keep: p.keep }
+                        };
+                        false -> case o.op == "title" of {
+                            true -> { regions: l, touched: p.touched, title: o.data, emptied: p.emptied, cleared: p.cleared, keep: p.keep };
+                            false -> case o.op == "keep" of {
+                                true -> { regions: l, touched: p.touched, title: p.title, emptied: p.emptied, cleared: p.cleared, keep: o.n };
+                                false -> case o.op == "fetch" of {
+                                    true -> { regions: show_only(l, o.region, loading()), touched: touch(p.touched, o.region), title: p.title, emptied: vw_etf@cons_s(o.region, p.emptied), cleared: p.cleared, keep: p.keep };
+                                    false -> p
+                                }
+                            }
                         }
                     }
                 }
             }
+        }
+    }
+}
+
+// What the old state held inside the regions a reply emptied or cleared goes (vocabulary 5.2, 7): items to act on,
+// edits, images (their bytes freed in the host), requests waited for (cancelled). Refreshes and fills go too, except
+// those of an emptied region itself (a refresh's own reply empties its region and the refresh goes on).
+fn prune(x: $TAB$, old: $TRGS$, emptied: List[string, mem(normal)], cleared: List[string, mem(normal)]) -> $TAB$ {
+    all: List[string, mem(normal)] <- app_s(emptied, cleared);
+    case all of {
+        []: List[string, mem(normal)] -> x;
+        [h: string, t: List[string, mem(normal)]] -> {
+            ed: List[int64, mem(normal)] <- prune_edited(x.edited, x.refs, old, all);
+            refs: $IREFS$ <- prune_refs(x.refs, old, all);
+            imgs: $IMGS$ <- prune_imgs(x.tab, x.imgs, old, all);
+            waits: $WAITS$ <- prune_waits(x.waits, old, all);
+            rfs: $RFS$ <- prune_rfs(prune_rfs(x.rfs, old, emptied, true), old, cleared, false);
+            fills: $FILLS$ <- prune_fills(prune_fills(x.fills, old, emptied, true), old, cleared, false);
+            gone: int64 <- imgs_size(x.imgs) - imgs_size(imgs);
+            { tab: x.tab, window: x.window, address: x.address, net: x.net, host: x.host, port: x.port, title: x.title, regions: x.regions, refs: refs, next: x.next, autos: x.autos, waits: waits,
+              imgs: imgs, imgtotal: x.imgtotal - gone, rfs: rfs, fills: fills, edited: ed, back: x.back, fwd: x.fwd, action: x.action }
+        }
+    }
+}
+
+fn prune_refs(l: $IREFS$, old: $TRGS$, ancs: List[string, mem(normal)]) -> $IREFS$ {
+    case l of {
+        []: $IREFS$ -> l;
+        [h: $IREF$, t: $IREFS$] -> {
+            rest: $IREFS$ <- prune_refs(t, old, ancs);
+            case under_any(old, h.region, ancs, false) of { true -> rest; false -> cons_ref(h, rest) }
+        }
+    }
+}
+
+fn prune_edited(l: List[int64, mem(normal)], refs: $IREFS$, old: $TRGS$, ancs: List[string, mem(normal)]) -> List[int64, mem(normal)] {
+    case l of {
+        []: List[int64, mem(normal)] -> l;
+        [h: int64, t: List[int64, mem(normal)]] -> {
+            rest: List[int64, mem(normal)] <- prune_edited(t, refs, old, ancs);
+            case under_any(old, find_ref(refs, h).region, ancs, false) of { true -> rest; false -> vw_etf@cons_i(h, rest) }
+        }
+    }
+}
+
+fn prune_imgs(tab: int64, l: $IMGS$, old: $TRGS$, ancs: List[string, mem(normal)]) -> $IMGS$ {
+    case l of {
+        []: $IMGS$ -> l;
+        [h: $IMG$, t: $IMGS$] -> {
+            rest: $IMGS$ <- prune_imgs(tab, t, old, ancs);
+            case under_any(old, h.region, ancs, false) of { true -> { _: boolean <- cmd_drop_image(tab, h.item); rest }; false -> cons_img(h, rest) }
+        }
+    }
+}
+
+fn imgs_size(l: $IMGS$) -> int64 {
+    case l of {
+        []: $IMGS$ -> 0;
+        [h: $IMG$, t: $IMGS$] -> h.size + imgs_size(t)
+    }
+}
+
+fn prune_waits(l: $WAITS$, old: $TRGS$, ancs: List[string, mem(normal)]) -> $WAITS$ {
+    case ancs of {
+        []: List[string, mem(normal)] -> l;
+        [a: string, t: List[string, mem(normal)]] -> prune_waits(cancel_under(old, l, a), old, t)
+    }
+}
+
+fn prune_rfs(l: $RFS$, old: $TRGS$, ancs: List[string, mem(normal)], strict: boolean) -> $RFS$ {
+    case l of {
+        []: $RFS$ -> l;
+        [h: $RF$, t: $RFS$] -> {
+            rest: $RFS$ <- prune_rfs(t, old, ancs, strict);
+            case under_any(old, h.region, ancs, strict) of { true -> rest; false -> cons_rf(h, rest) }
+        }
+    }
+}
+
+fn prune_fills(l: $FILLS$, old: $TRGS$, ancs: List[string, mem(normal)], strict: boolean) -> $FILLS$ {
+    case l of {
+        []: $FILLS$ -> l;
+        [h: $FILL$, t: $FILLS$] -> {
+            rest: $FILLS$ <- prune_fills(t, old, ancs, strict);
+            case under_any(old, h.region, ancs, strict) of { true -> rest; false -> cons_fill(h, rest) }
+        }
+    }
+}
+
+// After the steps: fetches, refreshes and images start (vocabulary 5.7, 6).
+fn after(t: $TX$, ops: $OPS$, refs: $IREFS$) -> $TX$ {
+    case ops of {
+        []: $OPS$ -> t;
+        [o: $OP$, rest: $OPS$] -> after(after_one(t, o, refs), rest, refs)
+    }
+}
+
+fn after_one(t: $TX$, o: $OP$, refs: $IREFS$) -> $TX$ {
+    case o.op == "fetch" of {
+        true -> {
+            x: $TAB$ <- tab_fills(t.x, put_fill(t.x.fills, { region: o.region, req: o.req, kind: "auto" }));
+            ask_mark(tx_x(t, x), "tied", o.region, o.req, "", 0)
+        };
+        false -> case o.op == "refresh" of {
+            true -> tx_x(t, tab_rfs(t.x, put_rf(t.x.rfs, { region: o.region, every: o.n * 1000, due: t.ts.now + o.n * 1000, req: o.req })));
+            false -> case o.op == "image" of {
+                true -> start_image(t, find_ref(refs, to_int(o.data)), o.region, o.n);
+                false -> t
+            }
+        }
+    }
+}
+
+fn put_rf(l: $RFS$, f: $RF$) -> $RFS$ {
+    case l of {
+        []: $RFS$ -> cons_rf(f, l);
+        [h: $RF$, t: $RFS$] -> case h.region == f.region of { true -> cons_rf(f, t); false -> cons_rf(h, put_rf(t, f)) }
+    }
+}
+
+// ---- images in parts (vocabulary 6, requirement 8)
+
+fn start_image(t: $TX$, r: $IREF$, rgn: string, size: int64) -> $TX$ {
+    x: $TAB$ <- t.x;
+    g: $IMG$ <- { item: r.item, region: rgn, req: r.req, size: size, asked: 0, got: 0, inflight: 0, ok: false, alt: nth_s(r.names, 0), w: to_int(nth_s(r.names, 1)), h: to_int(nth_s(r.names, 2)) };
+    case r.item == 0 of {
+        true -> t;
+        false -> case x.imgtotal + size > image_cap() of {
+            true -> tx_x(t, show_image(x, g, "too_large"));
+            false -> ask_mark(tx_x(t, tab_imgtotal(tab_imgs(x, cons_img(g, x.imgs)), x.imgtotal + size)), "image", rgn, r.req, "", r.item)
+        }
+    }
+}
+
+// the image's item, in its region, shown in another state
+fn show_image(x: $TAB$, g: $IMG$, state: string) -> $TAB$ {
+    rg: $TRG$ <- trg_find(x.regions, g.region);
+    x2: $TAB$ <- tab_regions(x, set_items(x.regions, g.region, swap_in(rg.items, image_shown(g, "loading"), image_shown(g, state))));
+    _: boolean <- post_one(x2, g.region);
+    x2
+}
+
+fn find_img(l: $IMGS$, item: int64) -> $IMG$ {
+    case l of {
+        []: $IMGS$ -> { item: 0, region: "", req: vw_check@none_req(), size: 0, asked: 0, got: 0, inflight: 0, ok: false, alt: "", w: 0, h: 0 };
+        [h: $IMG$, t: $IMGS$] -> case h.item == item of { true -> h; false -> find_img(t, item) }
+    }
+}
+
+fn put_img(l: $IMGS$, g: $IMG$) -> $IMGS$ {
+    case l of {
+        []: $IMGS$ -> cons_img(g, l);
+        [h: $IMG$, t: $IMGS$] -> case h.item == g.item of { true -> cons_img(g, t); false -> cons_img(h, put_img(t, g)) }
+    }
+}
+
+fn imgs_ok(l: $IMGS$, item: int64) -> $IMGS$ {
+    g: $IMG$ <- find_img(l, item);
+    case g.item == 0 of { true -> l; false -> put_img(l, img_ok(g, true)) }
+}
+
+fn inflight(l: $IMGS$) -> int64 {
+    case l of {
+        []: $IMGS$ -> 0;
+        [h: $IMG$, t: $IMGS$] -> h.inflight + inflight(t)
+    }
+}
+
+// the first image that may have another part asked (item 0 for none)
+fn next_img(l: $IMGS$) -> $IMG$ {
+    case l of {
+        []: $IMGS$ -> find_img(l, 0);
+        [h: $IMG$, t: $IMGS$] -> case h.ok and h.asked < h.size and h.inflight < parts_per_image() of { true -> h; false -> next_img(t) }
+    }
+}
+
+// Parts one or two at a time for each image, at most 4 at once in the tab (requirement 8.4, section 11).
+fn pump_parts(t: $TX$) -> $TX$ {
+    x: $TAB$ <- t.x;
+    g: $IMG$ <- next_img(x.imgs);
+    case g.item == 0 or inflight(x.imgs) >= parts_per_tab() of {
+        true -> t;
+        false -> {
+            len: int64 <- case g.size - g.asked > part_size() of { true -> part_size(); false -> g.size - g.asked };
+            rq: int64 <- t.ts.rq;
+            args: List[string, mem(normal)] <- app_s(g.req.args, vw_etf@cons_s(vw_etf@num(g.asked), vw_etf@cons_s(vw_etf@num(len), vw_etf@none_s())));
+            _: boolean <- cmd_part(rq, x, g.req.name, args, g.item, g.asked);
+            g2: $IMG$ <- img_inflight(img_asked(g, g.asked + len), g.inflight + 1);
+            w: $WAIT$ <- { rq: rq, kind: "part", then: "", region: g.region, req: g.req, n: g.item, m: len, data: "" };
+            pump_parts({ ts: ts_rq(t.ts, rq + 1), x: tab_waits(tab_imgs(x, put_img(x.imgs, g2)), cons_wait(w, x.waits)) })
+        }
+    }
+}
+
+// A part arrived (host-interface 5.3): its bytes stay in the host; a wrong length fails the image (vocabulary 6).
+fn part_done(ts: $TS$, rq: int64, good: boolean, length: int64) -> $TS$ {
+    x0: $TAB$ <- waiting_tab(ts.list, rq);
+    w: $WAIT$ <- find_wait(x0.waits, rq);
+    x: $TAB$ <- tab_waits(x0, drop_wait(x0.waits, rq));
+    g: $IMG$ <- find_img(x.imgs, w.n);
+    case x0.tab == 0 or w.kind != "part" or g.item == 0 of {
+        true -> ts;
+        false -> case good and length == w.m of {
+            false -> done(image_failed(tx_of(ts, x), g.item));
+            true -> {
+                g2: $IMG$ <- img_inflight(img_got(g, g.got + length), g.inflight - 1);
+                x2: $TAB$ <- tab_imgs(x, put_img(x.imgs, g2));
+                case g2.got >= g2.size of {
+                    true -> done(tx_of(ts, show_image(x2, g2, "ready")));
+                    false -> done(pump_parts(tx_of(ts, x2)))
+                }
+            }
+        }
+    }
+}
+
+fn image_failed(t: $TX$, item: int64) -> $TX$ {
+    g: $IMG$ <- find_img(t.x.imgs, item);
+    case g.item == 0 of {
+        true -> t;
+        false -> {
+            x: $TAB$ <- show_image(t.x, g, "failed");
+            g2: $IMG$ <- img_ok(img_asked(g, g.size), false);
+            _: boolean <- cmd_drop_image(x.tab, g.item);
+            pump_parts(tx_x(t, tab_imgs(x, put_img(x.imgs, g2))))
+        }
+    }
+}
+
+// ---- timed refresh (vocabulary 5.7, requirement 9)
+
+// whether a field of a form inside the region has been edited (requirement 9.3)
+fn edited_in(x: $TAB$, l: List[int64, mem(normal)], rgn: string) -> boolean {
+    case l of {
+        []: List[int64, mem(normal)] -> false;
+        [h: int64, t: List[int64, mem(normal)]] -> case under(x.regions, find_ref(x.refs, h).region, rgn, 0) of { true -> true; false -> edited_in(x, t, rgn) }
+    }
+}
+
+fn tick(ts: $TS$) -> $TS$ { tick_tabs(ts, ts.list) }
+
+fn tick_tabs(ts: $TS$, l: $TABS$) -> $TS$ {
+    case l of {
+        []: $TABS$ -> ts;
+        [h: $TAB$, t: $TABS$] -> case h.rfs of {
+            []: $RFS$ -> tick_tabs(ts, t);
+            [r: $RF$, rest: $RFS$] -> tick_tabs(done(due(tx_of(ts, h), h.rfs)), t)
+        }
+    }
+}
+
+fn due(t: $TX$, l: $RFS$) -> $TX$ {
+    case l of {
+        []: $RFS$ -> t;
+        [r: $RF$, rest: $RFS$] -> due(due_one(t, r), rest)
+    }
+}
+
+fn due_one(t: $TX$, r: $RF$) -> $TX$ {
+    x: $TAB$ <- t.x;
+    case r.due > t.ts.now of {
+        true -> t;
+        false -> {
+            x1: $TAB$ <- tab_rfs(x, put_rf(x.rfs, rf_due(r, t.ts.now + r.every)));
+            case trg_find(x.regions, r.region).name == "" or edited_in(x, x.edited, r.region) of {
+                true -> tx_x(t, x1);
+                false -> {
+                    x2: $TAB$ <- tab_waits(x1, cancel_under(x1.regions, x1.waits, r.region));
+                    ask_mark(tx_x(t, tab_fills(x2, put_fill(x2.fills, { region: r.region, req: r.req, kind: "auto" }))), "tied", r.region, r.req, "", 0)
+                }
+            }
+        }
+    }
+}
+
+// ---- the host wants every tab's display again (host-interface 9)
+
+fn resync(l: $TABS$, nets: $NETVS$) -> boolean {
+    case l of {
+        []: $TABS$ -> true;
+        [x: $TAB$, t: $TABS$] -> {
+            _: boolean <- case x.address == "" of {
+                true -> true;
+                false -> {
+                    _: boolean <- cmd_render(x, network_by_id(nets, x.net).name, false);
+                    _: boolean <- post_all(x.tab, x.regions);
+                    _: boolean <- case x.title == "" of { true -> true; false -> cmd_title(x.tab, x.title) };
+                    cmd_history(x)
+                }
+            };
+            resync(t, nets)
         }
     }
 }

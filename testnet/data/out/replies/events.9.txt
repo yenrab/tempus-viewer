@@ -53,6 +53,6 @@
     [<<"449">>, <<"1790007633">>, <<"error">>, <<"n36">>, <<"bad frame">>],
     [<<"450">>, <<"1790007650">>, <<"error">>, <<"n18">>, <<"bad frame">>]
   ]}},
-  {link_block, #{into => <<"main">>, text => <<"Previous page">>, to => <<"tempus://127.0.0.1:481/events?a0=8">>}},
-  {link_block, #{into => <<"main">>, text => <<"Next page">>, to => <<"tempus://127.0.0.1:481/events?a0=10">>}}
+  {link_block, #{into => <<"main">>, text => <<"Previous page">>, to => <<"tempus://127.0.0.1:24401/events?a0=8">>}},
+  {link_block, #{into => <<"main">>, text => <<"Next page">>, to => <<"tempus://127.0.0.1:24401/events?a0=10">>}}
 ]

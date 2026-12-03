@@ -2,4 +2,4 @@ build/
 .deps/
 app/.build/
 app/Package.resolved
-test/__pycache__/
+__pycache__/

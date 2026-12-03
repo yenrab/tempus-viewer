@@ -8,7 +8,7 @@ C layer and ETF messages of `../host-interface/v1.md`.
 | `core/` | The Silica core. `*.silica.in` files have `$NAME$` types substituted from `types.def` by `gen.py` (Silica has no type aliases). |
 | `host/` | The C layer (host-interface section 2): the event queue and the command hand-off. |
 | `app/` | The SwiftUI host, a Swift package that depends on BEES's Swift library in place (requirement 2.7). |
-| `test/` | `test_core.py`, `test_networks.py`, `test_render.py`: the core driven through the C layer with no window (`core_drive.c`, which reads its events from a file). `test_check.py`: the reply checker against the conformance set and every reference reply, through a TEST ONLY program (`dangerous_check_test.silica.in`). |
+| `test/` | `test_core.py`, `test_networks.py`, `test_render.py`, `test_act.py`: the core driven through the C layer with no window (`core_drive.c`, which reads its events from a file). `test_check.py`: the reply checker against the conformance set and every reference reply, through a TEST ONLY program (`dangerous_check_test.silica.in`). `test_pacer.py`: the host's pace of requests (`pacer/main.swift` compiled with `Pacer.swift`). |
 
 ## Building and running
 
@@ -19,6 +19,8 @@ C layer and ETF messages of `../host-interface/v1.md`.
     viewer/test/test_networks.py
     viewer/test/test_check.py
     viewer/test/test_render.py
+    viewer/test/test_act.py    # about a minute: three cases wait for a 5 s refresh
+    viewer/test/test_pacer.py  # needs only swiftc
 
 Against the live test network (`testnet/network.sh start`), in a state kept apart from the person's (no Keychain):
 
@@ -28,6 +30,7 @@ Against the live test network (`testnet/network.sh start`), in a state kept apar
     tools/test-pass/.build/release/test-pass /some/dir/bees-test.tempuskey
     VIEWER_IMPORT=/some/dir/bees-test.tempuspass VIEWER_QUIT_AFTER=3 "$APP"
     VIEWER_GOTO=tempus://127.0.0.1:24401/home "$APP"
+    VIEWER_STEPS="1:go=tempus://127.0.0.1:24401/directory;4:follow=4;8:back;11:snapshot=/some/dir/back.png" "$APP"
 
 A test network file: `BEES_ROOT=testnet/.deps/project-bees python3 testnet/nodes/network_file.py bees-test.tempusnet`.
 A test pass for a key file the viewer exported: `tools/test-pass/build.sh`, then
@@ -47,7 +50,7 @@ environment. Development hooks (`app/Sources/TempusViewer/DevHooks.swift`): `VIE
 | 1 | Skeleton: build, C layer, supervision tree (poster, poller, pump, router, networks, tabs, failure reporter), host codec, windows as system tabs, address bar, address parsing, notices, orderly quit, the stopped-core message (2.10) | done 2026-12-02 |
 | 2 | Networks: network and pass files checked in the core, keys made and kept in the Keychain, token check with the BEES library, the network list window, kept state | done 2026-12-02 |
 | 3 | Requests and replies: `request`/`outcome` through the BEES library, the reply checker (structural ETF walk, OI-28) against the 50 conformance cases, render assembly | done 2026-12-02: pages of the live test network render; `fetch` and images in parts wait for milestone 4 |
-| 4 | Acting: links, buttons, forms, regions, `fetch`, `refresh`, images in parts, history, kept copies, the mark query for outside links, slowing down | |
+| 4 | Acting: links, buttons, forms, regions, `fetch`, `refresh`, images in parts, history, kept copies, the mark query for outside links, slowing down | done 2026-12-03 |
 | 5 | The shell: the menus of `../shell/menus-v1.md`, find in page, the details panel; the flow tests against the test network | |
 
 ## Decisions and findings so far
@@ -64,7 +67,32 @@ environment. Development hooks (`app/Sources/TempusViewer/DevHooks.swift`): `VIE
   above its limit); the window layout (13.1.1) and settings (13.1.6). The test network's `bees-test` network and its
   Keychain key stay in the owner's app state for browsing by hand; the name and bundle id stay placeholders.
 - **`main` is region depth 0**: 32 regions nested inside it is the limit (vocabulary 2.8, as the generator counts).
-- **A whole image is carried in its item as `data`** (`host-interface/v1.md` 12); images in parts are milestone 4.
+- **A whole image is carried in its item as `data`** (`host-interface/v1.md` 12). An image in parts keeps its bytes in
+  the host under (tab, image), where `image` is the image's item number; item numbers run on across a tab's renders, so
+  one is never reused in a tab.
+- **How an address is asked depends on where it came from** (milestone 4, `core/vw_tabs.silica.in`):
+  - the address bar, a link from another application, a link to another added network (in a new tab), and Back,
+    Forward and Reload of a page that is not kept: the mark query first, then the page only if it is look-only.
+    Text in the address bar may have been pasted, so it is treated as a link from outside (requirement 5.3 names
+    pasted links), a decision of this implementation;
+  - a link on the page to the same network, a button and a form: asked at once, because the person acted inside the
+    viewer;
+  - fetch, refresh and image parts: the mark query first (requirement 5.4).
+- **A render that came from a button or form with no `into` is an action**: its address shows without the arguments,
+  and Back, Forward and Reload never ask it again but show "This page was the result of an action". Going Back to a page
+  the network marks does-something shows the same note.
+- **Kept copies** (requirement 12.1): a first reply that states `keep`, holds no `fetch` or `refresh`, and whose name the
+  mark query answers look-only, for its stated time, at most 64 replies, for the run only. Back and Forward use a kept
+  copy; Reload asks again; when the network cannot be reached for a page (its mark query or itself), a kept copy is
+  shown marked old (12.2).
+- **Images in parts**: at most 2 parts at a time for an image and 4 for a tab; the total cap is 5,000,000 bytes for a
+  render (section 11: "5 MB").
+- **The pace of requests is the host's** (requirement 5.9, `app/Sources/TempusViewer/Pacer.swift`): per network, 10
+  started in any second and 2 in flight; after a failure 1 s, doubling to 60 s, and one request at a time until one
+  succeeds. The core never needs a clock for it; timed refreshes take the pump's tick (every 300 ms) and Silica's
+  monotonic clock.
+- **Found in the test network while testing milestone 4** (fixed there): its links named port 481, where nothing
+  listens, instead of its bridge's 24401; and its authority node gave no mark for `image_part`, so every image failed.
 - **Test drivers must not read events from stdin**: the Silica runtime reads stdin too, and the two readers took bytes
   from each other, which first looked like corrupted strings (2026-12-02). `core_drive` reads its events from a file.
 - **The release link must not dead-strip**: with SwiftPM's default release dead-stripping the Silica runtime faults at

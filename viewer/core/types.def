@@ -36,29 +36,62 @@ NW = { list: $NETS$, pend: $PENDS$, ref: int64, now: int64 }
 # a region of a tab's render: its items newest first (each the bytes of one item, host-interface 6.2)
 TRG = { name: string, parent: string, depth: int64, items: List[string, mem(normal)] }
 TRGS = List[$TRG$, mem(normal)]
-# a request a tab waits for: rq its number, region the region its reply fills, first true for the render's first reply
-WAIT = { rq: int64, region: string, first: boolean }
+# a request a tab waits for. kind: "first" (the render's first reply, into main), "tied" (a reply tied to region),
+# "mark" (the mark query, requirement 5.11; then says what follows a look-only answer: "first", "tied", "image" or
+# "keep"), "part" (an image part: n the image's item, m the length asked for). req: the request that follows a mark
+# query. For "keep": data the reply to keep, n its seconds, region its address.
+WAIT = { rq: int64, kind: string, then: string, region: string, req: $REQ$, n: int64, m: int64, data: string }
 WAITS = List[$WAIT$, mem(normal)]
+# an image fetched in parts (vocabulary 6): its item and region, the request for its parts, its size, the bytes asked
+# for and received, parts in flight, whether the mark query said look-only, and what its item shows
+IMG = { item: int64, region: string, req: $REQ$, size: int64, asked: int64, got: int64, inflight: int64, ok: boolean, alt: string, w: int64, h: int64 }
+IMGS = List[$IMG$, mem(normal)]
+# a timed refresh (vocabulary 5.7): the region, the interval in ms, when it is next due (monotonic ms), the request
+RF = { region: string, every: int64, due: int64, req: $REQ$ }
+RFS = List[$RF$, mem(normal)]
+# what last filled a region, for "try again" (requirement 7.3). kind: "first", "tied", "auto" (a fetch or refresh: the
+# mark query first) or "outside" (a link from outside: the mark query, then a first reply)
+FILL = { region: string, req: $REQ$, kind: string }
+FILLS = List[$FILL$, mem(normal)]
+# a history entry (requirement 12.3): the address, and whether the render came from an action (never asked again)
+HE = { address: string, action: boolean }
+HES = List[$HE$, mem(normal)]
+# a kept reply (requirement 12.1): the address it answered, the reply, until when (monotonic ms)
+KEPT = { address: string, body: string, until: int64 }
+KEPTS = List[$KEPT$, mem(normal)]
+# a link from outside waiting for its tab (open_tab ref)
+OUTL = { ref: int64, text: string }
+OUTLS = List[$OUTL$, mem(normal)]
 # one tab: its id and window; the render: the address, its network, host and port, title, regions, what the items stand
-# for, the next item number, automatic requests sent, requests waited for
-TAB = { tab: int64, window: int64, address: string, net: string, host: string, port: int64, title: string, regions: $TRGS$, refs: $IREFS$, next: int64, autos: int64, waits: $WAITS$ }
+# for, the next item number (it runs on across renders, so an image number is never reused in a tab), automatic
+# requests sent, requests waited for, images in parts and their total size, refreshes, fills, edited forms, history,
+# and whether the render came from an action
+TAB = { tab: int64, window: int64, address: string, net: string, host: string, port: int64, title: string, regions: $TRGS$, refs: $IREFS$, next: int64, autos: int64, waits: $WAITS$, imgs: $IMGS$, imgtotal: int64, rfs: $RFS$, fills: $FILLS$, edited: List[int64, mem(normal)], back: $HES$, fwd: $HES$, action: boolean }
 TABS = List[$TAB$, mem(normal)]
-# the tabs actor's part of the state: its tabs, the networks as it knows them, the next request number
-TS = { list: $TABS$, nets: $NETVS$, rq: int64 }
+# the tabs actor's part of the state: its tabs, the networks as it knows them, the next request number, kept replies,
+# outside links waiting for a tab, the next open_tab ref, and the monotonic clock in ms at the last event
+TS = { list: $TABS$, nets: $NETVS$, rq: int64, kept: $KEPTS$, outs: $OUTLS$, ref: int64, now: int64 }
+
+# a tab being changed together with the state it lives in (its list does not hold it until it is put back)
+TX = { ts: $TS$, x: $TAB$ }
+# what carrying out a reply's steps gives: the regions, the names touched (newest first), the title, the regions emptied
+# (by a tied reply or a fetch) and cleared or removed, and the keep time
+AP = { regions: $TRGS$, touched: List[string, mem(normal)], title: string, emptied: List[string, mem(normal)], cleared: List[string, mem(normal)], keep: int64 }
 
 CS = { n: int64, ts: $TS$, nw: $NW$ }
 SPEC = { id: atom, agent_type: :worker | :supervisor, initial_state: $CS$, behavior: fn(msg: string, state: $CS$) -> (:no_reply, $CS$), restart: :permanent | :temporary | :transient, shutdown: int64, flavor: :plain | :dangerous, state_policy: state_policy }
 
 # the events each actor decodes (host-interface/v1.md section 5); `nets` is the networks actor telling the tabs
-TABS_EV = (:tab_opened, { ref: int64, tab: int64, window: int64 }) | (:tab_closed, { tab: int64 }) | (:address, { tab: int64, text: string }) | (:resync, {}) | (:nets, { list: $NETVS$ }) | (:outcome, { body: string, req: int64, result: :ok | :failed })
+TABS_EV = (:tab_opened, { ref: int64, tab: int64, window: int64 }) | (:tab_closed, { tab: int64 }) | (:address, { tab: int64, text: string }) | (:resync, {}) | (:nets, { list: $NETVS$ }) | (:outcome, { body: string, req: int64, result: :ok | :failed }) | (:part, { length: int64, req: int64, result: :ok | :failed }) | (:follow, { item: int64, tab: int64 }) | (:press, { item: int64, tab: int64 }) | (:submit, { item: int64, tab: int64, values: List[string, mem(normal)] }) | (:edited, { item: int64, tab: int64 }) | (:retry, { region: string, tab: int64 }) | (:back, { tab: int64 }) | (:forward, { tab: int64 }) | (:reload, { tab: int64 }) | (:outside_link, { text: string }) | (:tick, {})
 TOKEN_FIELDS = { exp: int64, kid: string, nbf: int64, sub: string, typ: string }
 NETS_EV = (:start, { now: int64, stored: List[{ key: string, value: string }, mem(normal)] }) | (:file, { data: string, name: string }) | (:confirm, { ref: int64, yes: boolean }) | (:rename, { name: string, network: string }) | (:remove_network, { network: string }) | (:key_made, { network: string, pub: string, ref: int64 }) | (:token_checked, { fields: $TOKEN_FIELDS$, now: int64, ref: int64, result: :ok | :bad_signature | :bad_form }) | (:saved, { ref: int64, result: :ok | :failed }) | (:export_key, { network: string })
 
 # ---- the reply checker (vocabulary/v1.md)
 # a request of a command (vocabulary 1): into "" when absent
 REQ = { name: string, args: List[string, mem(normal)], into: string }
-# what one item the person acts on stands for: kind "link" (to), "button" or "form" (req)
-IREF = { item: int64, kind: string, to: string, req: $REQ$ }
+# what one item stands for: kind "link" (to), "button", "form" (req; names: the form's field names in order) or "image"
+# (req: its parts; names: alt, width and height as text); region: the region that shows it
+IREF = { item: int64, kind: string, to: string, req: $REQ$, region: string, names: List[string, mem(normal)] }
 IREFS = List[$IREF$, mem(normal)]
 # a region of the render as the checker sees it
 RG = { name: string, parent: string, depth: int64 }

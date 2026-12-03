@@ -53,6 +53,6 @@
     [<<"949">>, <<"1790016133">>, <<"info">>, <<"n31">>, <<"view merged">>],
     [<<"950">>, <<"1790016150">>, <<"info">>, <<"n18">>, <<"shuffle complete">>]
   ]}},
-  {link_block, #{into => <<"main">>, text => <<"Previous page">>, to => <<"tempus://127.0.0.1:481/events?a0=18">>}},
-  {link_block, #{into => <<"main">>, text => <<"Next page">>, to => <<"tempus://127.0.0.1:481/events?a0=20">>}}
+  {link_block, #{into => <<"main">>, text => <<"Previous page">>, to => <<"tempus://127.0.0.1:24401/events?a0=18">>}},
+  {link_block, #{into => <<"main">>, text => <<"Next page">>, to => <<"tempus://127.0.0.1:24401/events?a0=20">>}}
 ]

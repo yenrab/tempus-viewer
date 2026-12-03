@@ -2,6 +2,7 @@
 // navigation, dark mode and the system text size work with no effort from the author. A region is one view whose identity
 // is (tab, region) (HI-4). The person's acts go back to the core by `item` (host-interface 5.2).
 import SwiftUI
+import AppKit
 
 /// Links inside text open this scheme; the host turns it into a `follow` event and never opens it.
 let itemScheme = "tempus-item"
@@ -125,24 +126,8 @@ struct ItemView: View {
                 .help(to)
         case .table(let caption, let columns, let rows):
             TableItem(caption: caption, columns: columns, rows: rows)
-        case .image(let alt, let width, let height, _, let state):
-            ZStack {
-                RoundedRectangle(cornerRadius: 4).fill(.quaternary.opacity(0.4))
-                VStack(spacing: 4) {
-                    switch state {
-                    case .loading: ProgressView().controlSize(.small)
-                    case .too_large: Text("Too large").font(.caption)
-                    case .failed: Text("Could not be fetched").font(.caption)
-                    case .ready: Text("Image").font(.caption)
-                    }
-                    Text(alt).font(.caption).foregroundStyle(.secondary).multilineTextAlignment(.center)
-                }
-                .padding(6)
-            }
-            .frame(width: CGFloat(width), height: CGFloat(height))
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel(alt)
-            .accessibilityAddTraits(.isImage)
+        case .image(let alt, let width, let height, let image, let state, let data):
+            ImageItem(tab: tab, alt: alt, width: width, height: height, image: image, state: state, data: data)
         case .button(let label, let item):
             Button(label) { CoreLink.shared.push("press", ["tab": .int(tab), "item": .int(item)]) }
         case .form(let fields, let label, let item):
@@ -171,6 +156,53 @@ struct ItemView: View {
 
     func headingLevel(_ level: Int) -> AccessibilityHeadingLevel {
         switch level { case 1: return .h1; case 2: return .h2; case 3: return .h3; case 4: return .h4; case 5: return .h5; default: return .h6 }
+    }
+}
+
+/// An image (vocabulary 6, host-interface 7.3): its bytes came whole in the item or in parts kept by the host. Only PNG
+/// and JPEG, recognised by their first bytes, are shown; anything else, or bytes that do not decode, shows "could not be
+/// shown" with the description (the host's one display decision). The image is scaled to fit the stated size.
+struct ImageItem: View {
+    let tab: Int64
+    let alt: String
+    let width: Int
+    let height: Int
+    let image: Int64
+    let state: ImageState
+    let data: [UInt8]
+
+    var body: some View {
+        Group {
+            if state == .ready, let picture = decoded {
+                Image(nsImage: picture).resizable().scaledToFit()
+            } else {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 4).fill(.quaternary.opacity(0.4))
+                    VStack(spacing: 4) {
+                        switch state {
+                        case .loading: ProgressView().controlSize(.small)
+                        case .too_large: Text("Too large").font(.caption)
+                        case .failed: Text("Could not be fetched").font(.caption)
+                        case .ready: Text("Could not be shown").font(.caption)
+                        }
+                        Text(alt).font(.caption).foregroundStyle(.secondary).multilineTextAlignment(.center)
+                    }
+                    .padding(6)
+                }
+            }
+        }
+        .frame(width: CGFloat(width), height: CGFloat(height))
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(alt)
+        .accessibilityAddTraits(.isImage)
+    }
+
+    var decoded: NSImage? {
+        let bytes = data.isEmpty ? ImageStore.shared.bytes(tab: tab, image: image) : data
+        let png: [UInt8] = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]
+        let jpeg: [UInt8] = [0xFF, 0xD8, 0xFF]
+        guard bytes.starts(with: png) || bytes.starts(with: jpeg) else { return nil }
+        return NSImage(data: Data(bytes))
     }
 }
 

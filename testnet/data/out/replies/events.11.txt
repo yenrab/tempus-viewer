@@ -53,6 +53,6 @@
     [<<"549">>, <<"1790009333">>, <<"warn">>, <<"n05">>, <<"token expires soon">>],
     [<<"550">>, <<"1790009350">>, <<"warn">>, <<"n39">>, <<"slow reply">>]
   ]}},
-  {link_block, #{into => <<"main">>, text => <<"Previous page">>, to => <<"tempus://127.0.0.1:481/events?a0=10">>}},
-  {link_block, #{into => <<"main">>, text => <<"Next page">>, to => <<"tempus://127.0.0.1:481/events?a0=12">>}}
+  {link_block, #{into => <<"main">>, text => <<"Previous page">>, to => <<"tempus://127.0.0.1:24401/events?a0=10">>}},
+  {link_block, #{into => <<"main">>, text => <<"Next page">>, to => <<"tempus://127.0.0.1:24401/events?a0=12">>}}
 ]

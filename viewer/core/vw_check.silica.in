@@ -19,6 +19,7 @@ export none_rgs/0;
 export cons_rg/2;
 export none_ops/0;
 export none_refs/0;
+export image_item/6;
 
 // ---- limits (requirement 11; configuration values, the starting values here)
 
@@ -124,7 +125,20 @@ fn op_of(op: string, rgn: string, name: string, n: int64, data: string) -> $OP$ 
     { op: op, region: rgn, name: name, n: n, data: data, req: none_req() }
 }
 
-fn put_item(c: $CST$, rgn: string, item: string) -> $CST$ { with_ops(c, op_of("item", rgn, "", 0, item)) }
+fn put_item(c: $CST$, rgn: string, item: string) -> $CST$ {
+    with_ops({ regs: c.regs, ops: c.ops, refs: place_refs(c.refs, rgn), next: c.next, autos: c.autos, count: c.count, fail: c.fail, newer: c.newer, tied: c.tied }, op_of("item", rgn, "", 0, item))
+}
+
+// the refs made for this item (newest first, still without a region) are in region rgn
+fn place_refs(l: $IREFS$, rgn: string) -> $IREFS$ {
+    case l of {
+        []: $IREFS$ -> l;
+        [h: $IREF$, t: $IREFS$] -> case h.region != "" of {
+            true -> l;
+            false -> cons_ref({ item: h.item, kind: h.kind, to: h.to, req: h.req, region: rgn, names: h.names }, place_refs(t, rgn))
+        }
+    }
+}
 
 // where a note about a command goes: its rgn when that exists and may be touched, else the rgn the reply is tied
 // to, else main
@@ -334,7 +348,7 @@ fn link_run(b: string, m: int64, c: $CST$) -> { st: int64, why: string, data: st
                     false -> case to.st != 0 or not a.ok of {
                         true -> { st: 2, why: "a link's address is not a full tempus:// address.", data: "", c: c };
                         false -> {
-                            c2: $CST$ <- add_ref(c, { item: c.next, kind: "link", to: to.v, req: none_req() });
+                            c2: $CST$ <- add_ref(c, { item: c.next, kind: "link", to: to.v, req: none_req(), region: "", names: vw_etf@none_s() });
                             data: string <- vw_etf@w_tuple2(vw_etf@w_atom("link"), vw_etf@w_map(3, concat(concat(vw_etf@w_pair("item", vw_etf@w_int(c.next)), vw_etf@w_pair("text", vw_etf@w_bin(t.v))), vw_etf@w_pair("to", vw_etf@w_bin(to.v)))));
                             { st: 0, why: "", data: data, c: c2 }
                         }
@@ -727,7 +741,7 @@ fn link_block(b: string, m: int64, into: string, c: $CST$) -> $CST$ {
             true -> refuse_cmd(c, into, "a link with no text.");
             false -> case to.st != 0 or not a.ok of {
                 true -> refuse_cmd(c, into, "a link's address is not a full tempus:// address.");
-                false -> put_item(add_ref(c, { item: c.next, kind: "link", to: to.v, req: none_req() }), into,
+                false -> put_item(add_ref(c, { item: c.next, kind: "link", to: to.v, req: none_req(), region: "", names: vw_etf@none_s() }), into,
                                   item2("link_block", 3, concat(concat(vw_etf@w_pair("item", vw_etf@w_int(c.next)), vw_etf@w_pair("text", vw_etf@w_bin(x.v))), vw_etf@w_pair("to", vw_etf@w_bin(to.v)))))
             }
         }
@@ -802,7 +816,7 @@ fn image(b: string, m: int64, into: string, c: $CST$) -> $CST$ {
                             false -> case sz.st != 0 or sz.n < 1 of {
                                 true -> refuse_cmd(c, into, "an image's size is not a number of bytes.");
                                 false -> {
-                                    c2: $CST$ <- put_item(add_ref(c, { item: c.next, kind: "image", to: "", req: r.req }), into, image_item(alt.v, w.n, h.n, c.next, "loading", ""));
+                                    c2: $CST$ <- put_item(add_ref(c, { item: c.next, kind: "image", to: "", req: r.req, region: "", names: vw_etf@cons_s(alt.v, vw_etf@cons_s(vw_etf@num(w.n), vw_etf@cons_s(vw_etf@num(h.n), vw_etf@none_s()))) }), into, image_item(alt.v, w.n, h.n, c.next, "loading", ""));
                                     with_ops(c2, { op: "image", region: into, name: "", n: sz.n, data: vw_etf@num(c.next), req: r.req })
                                 }
                             }
@@ -825,7 +839,7 @@ fn button(b: string, m: int64, into: string, c: $CST$) -> $CST$ {
         true -> bad(c, into, l.st, "a button with no label.");
         false -> case r.st != 0 of {
             true -> bad(c, into, r.st, r.why);
-            false -> put_item(add_ref(c, { item: c.next, kind: "button", to: "", req: r.req }), into,
+            false -> put_item(add_ref(c, { item: c.next, kind: "button", to: "", req: r.req, region: "", names: vw_etf@none_s() }), into,
                               item2("button", 2, concat(vw_etf@w_pair("item", vw_etf@w_int(c.next)), vw_etf@w_pair("label", vw_etf@w_bin(l.v)))))
         }
     }
@@ -846,7 +860,7 @@ fn form(b: string, m: int64, into: string, c: $CST$) -> $CST$ {
                     f: { st: int64, why: string, data: string, names: List[string, mem(normal)] } <- fields_from(b, vw_term@list_first(b, fp), n, "", vw_etf@none_s());
                     case f.st != 0 of {
                         true -> bad(c, into, f.st, f.why);
-                        false -> put_item(add_ref(c, { item: c.next, kind: "form", to: "", req: r.req }), into,
+                        false -> put_item(add_ref(c, { item: c.next, kind: "form", to: "", req: r.req, region: "", names: vw_etf@rev_s(f.names) }), into,
                                           item2("form", 3, concat(concat(vw_etf@w_pair("fields", vw_etf@w_list(n, f.data)), vw_etf@w_pair("item", vw_etf@w_int(c.next))), vw_etf@w_pair("label", vw_etf@w_bin(l.v)))))
                     }
                 }

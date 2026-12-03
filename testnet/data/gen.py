@@ -9,7 +9,9 @@ from etf import Atom as A, enc, dec, show, _enc
 import vocab as v
 
 SEED = 481
-HOST = "127.0.0.1:481"                      # the default port ruled for tempus:// is 481
+# Links name the test network's bridge (127.0.0.1:24401), so a viewer can follow them. Until 2026-12-03 they named
+# port 481, the default port ruled for tempus://, where nothing listens on a test machine.
+HOST = "127.0.0.1:24401"
 FRAME_MAX = 131072
 LIMITS = {"commands": 2000, "depth": 32, "text": 65536}
 HERE = os.path.dirname(os.path.abspath(__file__))

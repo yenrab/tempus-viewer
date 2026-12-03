@@ -151,7 +151,9 @@ def emit_content_like(node, out):
                 body += image_part_code(out)
                 trust.append("export viewer image_part 3 %s@image_part args string result string" % unit)
             elif name == "mark_of":
-                marks = gen.MARKS
+                # image_part is not a page but is requested automatically (image parts, vocabulary 6), so it needs a
+                # mark too: look-only (requirement 5.4)
+                marks = dict(gen.MARKS, image_part="look_only")
                 chain = '(:error, bees_atoms@a_unsupported())'
                 for n in reversed(sorted(marks)):
                     chain = 'case first(xs) == "%s" of { true -> (:ok, :%s); false -> %s }' % (n, marks[n], chain)

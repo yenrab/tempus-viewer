@@ -111,6 +111,8 @@ def run_checks():
     for name, d in sorted(INDEX["names"].items()):
         v, body, line, _ = fetch("tempus_mark", [name])
         record("marks", "mark %s" % name, v is not None and str(v) == d["mark"], "expected %s, got %s" % (d["mark"], v))
+    v, body, line, _ = fetch("tempus_mark", ["image_part"])
+    record("marks", "mark image_part (requested for image parts)", v is not None and str(v) == "look_only", "got %s" % v)
     v, body, line, _ = fetch("tempus_mark", ["no_such_name"])
     record("marks", "mark of an unknown name", v is None, line)
     # ---- fail, unexported, slow

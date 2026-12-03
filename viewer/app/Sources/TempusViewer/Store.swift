@@ -76,7 +76,7 @@ enum Item: Hashable {
     case rule
     case linkBlock(text: String, to: String, item: Int64)
     case table(caption: String, columns: [String], rows: [[String]])
-    case image(alt: String, width: Int, height: Int, image: Int64, state: ImageState)
+    case image(alt: String, width: Int, height: Int, image: Int64, state: ImageState, data: [UInt8])
     case button(label: String, item: Int64)
     case form(fields: [Field], label: String, item: Int64)
     case region(String)
@@ -104,7 +104,7 @@ enum Item: Hashable {
         case "image":
             guard let img = m["image"]?.intValue else { return nil }
             self = .image(alt: m["alt"]?.text ?? "", width: Int(m["width"]?.intValue ?? 1), height: Int(m["height"]?.intValue ?? 1),
-                          image: img, state: ImageState(rawValue: m["state"]?.atomName ?? "") ?? .loading)
+                          image: img, state: ImageState(rawValue: m["state"]?.atomName ?? "") ?? .loading, data: m["data"]?.bytes ?? [])
         case "button":
             guard let item = m["item"]?.intValue else { return nil }
             self = .button(label: m["label"]?.text ?? "", item: item)
@@ -156,20 +156,30 @@ final class Store: ObservableObject {
     private var nextTab: Int64 = 1
     var coreReady = false
     private var openedBeforeReady: [(Int64, Int64)] = []
+    /// `open_tab` refs waiting for their tab to appear (host-interface 6.2), oldest first
+    private var pendingRefs: [Int64] = []
 
     func newTabId() -> Int64 { defer { nextTab += 1 }; return nextTab }
 
     // ---- events from the windows
 
+    /// A tab appeared: answers the oldest `open_tab` waiting, if any, with its ref (0 when the person opened it).
     func tabOpened(_ tab: Int64, window: Int64) {
         if tabs[tab] == nil { tabs[tab] = TabState() }
-        if coreReady { CoreLink.shared.push("tab_opened", ["window": .int(window), "tab": .int(tab), "ref": .int(0)]) }
+        let ref = pendingRefs.isEmpty ? 0 : pendingRefs.removeFirst()
+        if coreReady { CoreLink.shared.push("tab_opened", ["window": .int(window), "tab": .int(tab), "ref": .int(ref)]) }
         else { openedBeforeReady.append((tab, window)) }
     }
 
     func tabClosed(_ tab: Int64) {
         tabs[tab] = nil
+        ImageStore.shared.dropTab(tab)
         CoreLink.shared.push("tab_closed", ["tab": .int(tab)])
+    }
+
+    func act(_ tag: String, _ tab: Int64) {
+        tabs[tab]?.notice = nil
+        CoreLink.shared.push(tag, ["tab": .int(tab)])
     }
 
     func go(_ tab: Int64, _ text: String) {
@@ -218,6 +228,10 @@ final class Store: ObservableObject {
         case "title":
             guard let tab = m["tab"]?.intValue else { return }
             tabs[tab]?.title = m["text"]?.text ?? ""
+        case "open_tab", "open_window":
+            guard let ref = m["ref"]?.intValue else { return }
+            pendingRefs.append(ref)
+            NotificationCenter.default.post(name: .openTab, object: tag == "open_window")
         case "history":
             guard let tab = m["tab"]?.intValue else { return }
             tabs[tab]?.back = m["back"]?.boolValue ?? false

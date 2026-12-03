@@ -53,6 +53,6 @@
     [<<"799">>, <<"1790013583">>, <<"warn">>, <<"n25">>, <<"slow reply">>],
     [<<"800">>, <<"1790013600">>, <<"info">>, <<"n18">>, <<"peer admitted">>]
   ]}},
-  {link_block, #{into => <<"main">>, text => <<"Previous page">>, to => <<"tempus://127.0.0.1:481/events?a0=15">>}},
-  {link_block, #{into => <<"main">>, text => <<"Next page">>, to => <<"tempus://127.0.0.1:481/events?a0=17">>}}
+  {link_block, #{into => <<"main">>, text => <<"Previous page">>, to => <<"tempus://127.0.0.1:24401/events?a0=15">>}},
+  {link_block, #{into => <<"main">>, text => <<"Next page">>, to => <<"tempus://127.0.0.1:24401/events?a0=17">>}}
 ]

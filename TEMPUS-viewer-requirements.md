@@ -229,7 +229,8 @@ the new native application, not a web browser.
    in flight per network. A BEES bridge refuses by closing the connection with no reply, so a refusal looks like any
    other failure, and every refusal or failure raises the key's score at the bridge; above the bridge's score limit the
    key is refused until its pass expires. So the viewer backs off after every failed request on that network (1 s, then
-   doubling to 60 s; a success resets it), and it stays under the bridge's bounds rather than finding them by being
+   doubling to 60 s, sending one request at a time until one succeeds; a success resets it), and it stays under the
+   bridge's bounds rather than finding them by being
    refused. The owner asked for 10,000 requests per second, or lower if that raised issues; it does (the test network's
    bridge allows 2 requests in flight per key and a score limit of 5, and a trial bridge of BEES's allows 20 per hour),
    so the starting values are 10 per second and 2 in flight. A network's real bounds are not in the network file yet.

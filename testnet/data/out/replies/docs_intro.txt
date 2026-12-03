@@ -24,5 +24,5 @@
     [{plain, <<"Open an address.">>}],
     [{plain, <<"Read the screen.">>}]
   ]}},
-  {preformatted, #{into => <<"main">>, text => <<"tempus://127.0.0.1:481/home">>}}
+  {preformatted, #{into => <<"main">>, text => <<"tempus://127.0.0.1:24401/home">>}}
 ]

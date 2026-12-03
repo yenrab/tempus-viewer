@@ -34,21 +34,8 @@ def build():
         subprocess.check_call(["cp", os.path.join(core, u + ".silica"), BUILD])
     sys.path.insert(0, os.path.join(VIEWER, "core"))
     text = open(os.path.join(HERE, "dangerous_check_test.silica.in")).read()
-    gen = subprocess.run([sys.executable, "-c", f"""
-import re, sys
-sys.argv = ['gen', '']
-defs = {{}}
-for line in open({os.path.join(VIEWER, 'core', 'types.def')!r}):
-    line = line.strip()
-    if line and not line.startswith('#'):
-        n, _, v = line.partition('='); defs[n.strip()] = v.strip()
-t = sys.stdin.read()
-while True:
-    u = re.sub(r'\\$([A-Z0-9_]+)\\$', lambda m: defs[m.group(1)], t)
-    if u == t: break
-    t = u
-sys.stdout.write(t)
-"""], input=text, capture_output=True, text=True, check=True).stdout
+    import gen as g  # core/gen.py
+    gen = g.expand_file(text)
     open(os.path.join(BUILD, "dangerous_check_test.silica"), "w").write(gen)
     open(os.path.join(BUILD, "silica.config"), "w").write("\n".join(u + ".silica" for u in ["dangerous_check_test"] + units) + "\n")
     log = subprocess.run([compiler], cwd=BUILD, capture_output=True, text=True)

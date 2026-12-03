@@ -104,6 +104,15 @@ final class HostNetworks {
                   let port = m["port"]?.intValue, let name = m["name"]?.text else { return true }
             Requests.shared.start(req: req, config: configs[id], network: id, host: host, port: Int(port), name: name,
                                   args: (m["args"]?.items ?? []).compactMap(\.bytes))
+        case "part":
+            guard let req = m["req"]?.intValue, let id = m["network"]?.text, let host = m["host"]?.text,
+                  let port = m["port"]?.intValue, let name = m["name"]?.text, let tab = m["tab"]?.intValue,
+                  let image = m["image"]?.intValue, let offset = m["offset"]?.intValue else { return true }
+            Requests.shared.startPart(req: req, config: configs[id], network: id, host: host, port: Int(port), name: name,
+                                      args: (m["args"]?.items ?? []).compactMap(\.bytes), tab: tab, image: image, offset: offset)
+        case "drop_image":
+            guard let tab = m["tab"]?.intValue, let image = m["image"]?.intValue else { return true }
+            ImageStore.shared.drop(tab: tab, image: image)
         case "cancel":
             if let req = m["req"]?.intValue { Requests.shared.cancel(req) }
         case "write_file":

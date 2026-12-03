@@ -53,5 +53,5 @@
     [<<"49">>, <<"1790000833">>, <<"info">>, <<"n19">>, <<"shuffle complete">>],
     [<<"50">>, <<"1790000850">>, <<"error">>, <<"n05">>, <<"bad frame">>]
   ]}},
-  {link_block, #{into => <<"main">>, text => <<"Next page">>, to => <<"tempus://127.0.0.1:481/events?a0=2">>}}
+  {link_block, #{into => <<"main">>, text => <<"Next page">>, to => <<"tempus://127.0.0.1:24401/events?a0=2">>}}
 ]

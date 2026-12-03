@@ -12,6 +12,9 @@
 //   VIEWER_NETWORKS=1          the network list window is opened at launch
 //   VIEWER_STATE_DIR=dir       what the core keeps is kept in dir instead of Application Support (a separate test state)
 //   VIEWER_TEST_KEYS=dir       TEST: seeds are kept as files in dir instead of the Keychain (Requests.swift, Seeds)
+//   VIEWER_STEPS=steps         acts in the first tab, each "seconds:act" after the core is ready, separated by ";":
+//                              go=address, follow=item, press=item, retry=region, back, forward, reload,
+//                              outside=address (as if another application opened it), snapshot=file.png
 import AppKit
 
 enum DevHooks {
@@ -30,10 +33,29 @@ enum DevHooks {
                 CoreLink.shared.push("export_key", ["network": .text(net)])
             }
         }
+        for step in (env["VIEWER_STEPS"] ?? "").split(separator: ";") {
+            let parts = step.split(separator: ":", maxSplits: 1).map(String.init)
+            guard parts.count == 2, let at = Double(parts[0]) else { continue }
+            let act = parts[1].split(separator: "=", maxSplits: 1).map(String.init)
+            DispatchQueue.main.asyncAfter(deadline: .now() + at) { perform(act[0], act.count > 1 ? act[1] : "") }
+        }
         if let addr = env["VIEWER_GOTO"] {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
                 if let tab = Store.shared.tabs.keys.sorted().first { Store.shared.go(tab, addr) }
             }
+        }
+    }
+
+    @MainActor static func perform(_ act: String, _ arg: String) {
+        guard let tab = Store.shared.tabs.keys.sorted().first else { return }
+        switch act {
+        case "go": Store.shared.go(tab, arg)
+        case "follow", "press": CoreLink.shared.push(act, ["tab": .int(tab), "item": .int(Int64(arg) ?? 0)])
+        case "retry": CoreLink.shared.push("retry", ["tab": .int(tab), "region": .text(arg)])
+        case "back", "forward", "reload": Store.shared.act(act, tab)
+        case "outside": CoreLink.shared.push("outside_link", ["text": .text(arg)])
+        case "snapshot": snapshot(to: arg)
+        default: NSLog("viewer: VIEWER_STEPS: no act \(act)")
         }
     }
 
